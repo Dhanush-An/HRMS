@@ -19,6 +19,7 @@ import EmployeeTasks from '../employee/EmployeeTasks';
 import JobsTab from '../../components/JobsTab';
 import ResignationTab from '../../components/ResignationTab';
 import Permissions from '../admin/Permissions';
+import { sortLeavesNewestFirst } from '../../utils/sortLeaves';
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 const BRANCH_LOCATIONS = {
@@ -1699,7 +1700,7 @@ const HRPortal: React.FC = () => {
             const allEmps = await empRes.json();
             const filteredEmps = Array.isArray(allEmps) ? allEmps.filter((e: any) => e.role !== 'admin' && e.role !== 'subadmin') : [];
             setEmployees(filteredEmps);
-            setLeaves(await leavesRes.json());
+            setLeaves(sortLeavesNewestFirst(await leavesRes.json()));
             setAttendance(await attRes.json());
         } catch (e) { console.error(e); }
     }, []);

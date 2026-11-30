@@ -12,8 +12,10 @@ import {
 } from 'lucide-react';
 import { cn } from '../../utils/cn';
 import api from '../../api';
+import { sortLeavesNewestFirst } from '../../utils/sortLeaves';
 
 interface LeaveRequest {
+    _id?: string;
     id: string;
     employeeId: string;
     name?: string;
@@ -24,6 +26,7 @@ interface LeaveRequest {
     reason?: string;
     status: 'Pending' | 'Approved' | 'Rejected';
     appliedOn: string;
+    createdAt?: string;
 }
 
 interface Employee {
@@ -81,7 +84,7 @@ const Leaves = () => {
                 api.get('/api/employees')
             ]);
 
-            setLeaves(await leavesRes.json());
+            setLeaves(sortLeavesNewestFirst(await leavesRes.json()));
             setEmployees(await empRes.json());
         } catch (error) {
             console.error("Error fetching data:", error);

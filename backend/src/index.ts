@@ -1362,7 +1362,7 @@ app.get('/api/leaves', async (req, res) => {
         } else {
             if (employeeId) query.employeeId = employeeId;
         }
-        const leaves = await Leave.find(query);
+        const leaves = await Leave.find(query).sort({ createdAt: -1, _id: -1 });
         res.json(leaves);
     } catch (error: any) {
         res.status(500).json({ success: false, message: error.message });
