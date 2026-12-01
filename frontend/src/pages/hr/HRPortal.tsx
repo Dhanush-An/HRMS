@@ -20,6 +20,7 @@ import JobsTab from '../../components/JobsTab';
 import ResignationTab from '../../components/ResignationTab';
 import Permissions from '../admin/Permissions';
 import { sortLeavesNewestFirst, formatLeaveTypeLabel, isEmergencyLeave } from '../../utils/sortLeaves';
+import { findApprovedLeaveForDate, findApprovedPermissionsForDate } from '../../utils/attendanceUtils';
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 const BRANCH_LOCATIONS = {
@@ -767,23 +768,27 @@ const Overview = ({ employees, leaves, attendance, onRefresh }: any) => {
                     <span className="text-xs text-brand-muted">{leaves.filter((l: any) => l.status === 'Pending').length} pending</span>
                 </div>
                 <div className="divide-y divide-brand-border">
-                    {leaves.slice(0, 5).map((l: any) => (
+                    {leaves.slice(0, 5).map((l: any) => {
+                        const displayType = formatLeaveTypeLabel(l.type);
+                        const extraEmergency = Boolean(l.isEmergency) && !displayType.toLowerCase().includes('emergency');
+                        return (
                         <div key={l._id || l.id} className="px-6 py-3 flex items-center justify-between">
                             <div>
                                 <div className="flex items-center gap-2 flex-wrap">
                                     <p className="text-sm font-semibold text-brand-text">{l.employeeName || l.name || '—'}</p>
-                                    {isEmergencyLeave(l) && (
+                                    {extraEmergency && (
                                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-rose-500/15 text-rose-600 border border-rose-500/30">
                                             <AlertTriangle className="w-2.5 h-2.5" />
                                             Emergency
                                         </span>
                                     )}
                                 </div>
-                                <p className="text-xs text-brand-muted">{formatLeaveTypeLabel(l.type)} · {l.startDate} → {l.endDate}</p>
+                                <p className="text-xs text-brand-muted">{displayType} · {l.startDate} → {l.endDate}</p>
                             </div>
                             <Badge status={l.status} />
                         </div>
-                    ))}
+                        );
+                    })}
                     {!leaves.length && <p className="px-6 py-4 text-sm text-brand-muted">No leave requests found.</p>}
                 </div>
             </div>
@@ -1020,15 +1025,32 @@ const EmployeesSection = ({ employees, onRefresh: _onRefresh }: { employees: any
 };
 
 // ─── Section: Attendance ──────────────────────────────────────────────────────
-const AttendanceSection = ({ attendance, employees }: any) => {
+const AttendanceSection = ({ attendance, employees, leaves = [], permissions = [] }: any) => {
     const [period, setPeriod] = useState<'daily' | 'weekly' | 'monthly'>('daily');
     const [viewMode, setViewMode] = useState<'all' | 'my'>('all');
     const today = new Date().toISOString().split('T')[0];
 
-    const todayRecords = attendance.filter((a: any) => a.date === today);
+    const activeEmps = Array.isArray(employees)
+        ? employees.filter((e: any) => e.status !== 'Inactive' && e.status !== 'Suspended')
+        : [];
+    const todayRecords = Array.isArray(attendance) ? attendance.filter((a: any) => a.date === today) : [];
     const presentCount = todayRecords.filter((a: any) => ['Present', 'Late', 'Half Day'].includes(a.status)).length;
-    const absentCount = Math.max((employees?.length || 0) - presentCount, 0);
+    const halfDayCount = todayRecords.filter((a: any) => a.status === 'Half Day').length;
     const lateCount = todayRecords.filter((a: any) => a.status === 'Late').length;
+    const leavesCount = activeEmps.filter((emp: any) => {
+        const rec = todayRecords.find((a: any) =>
+            a.employeeId === emp.employeeId || a.employeeId === emp.id || a.employeeId === emp._id
+        );
+        if (rec && ['Present', 'Late', 'Half Day'].includes(rec.status)) return false;
+        if (rec?.status === 'Leave') return true;
+        return Boolean(findApprovedLeaveForDate(today, leaves, emp));
+    }).length;
+    const isSunday = new Date().getDay() === 0;
+    const absentCount = isSunday ? 0 : Math.max(activeEmps.length - presentCount - leavesCount, 0);
+    const permissionsCount = activeEmps.reduce(
+        (sum: number, emp: any) => sum + findApprovedPermissionsForDate(today, permissions, emp).length,
+        0
+    );
 
     if (viewMode === 'my') {
         return (
@@ -1067,11 +1089,14 @@ const AttendanceSection = ({ attendance, employees }: any) => {
                     </button>
                 ))}
             </div>
-            <div className="grid grid-cols-3 gap-4">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
                 {[
                     { label: 'Present', count: presentCount, color: 'text-emerald-600', bg: 'bg-emerald-500/10' },
                     { label: 'Absent', count: absentCount, color: 'text-rose-600', bg: 'bg-rose-500/10' },
-                    { label: 'Late', count: lateCount, color: 'text-amber-600', bg: 'bg-amber-500/10' },
+                    { label: 'Leaves', count: leavesCount, color: 'text-amber-600', bg: 'bg-amber-500/10' },
+                    { label: 'Late', count: lateCount, color: 'text-orange-600', bg: 'bg-orange-500/10' },
+                    { label: 'Half Day', count: halfDayCount, color: 'text-sky-600', bg: 'bg-sky-500/10' },
+                    { label: 'Permissions', count: permissionsCount, color: 'text-indigo-600', bg: 'bg-indigo-500/10' },
                 ].map(({ label, count, color, bg }) => (
                     <div key={label} className={cn('rounded-2xl p-5 border border-brand-border', bg)}>
                         <p className={cn('text-3xl font-black', color)}>{count}</p>
@@ -1139,14 +1164,11 @@ const LeavesSection = ({ leaves, onRefresh }: any) => {
     const handleApplyLeave = async (e: React.FormEvent) => {
         e.preventDefault();
         try {
-            const isEmergencyEligible =
-                formData.type.toLowerCase().includes('sick') ||
-                formData.type.toLowerCase().includes('casual');
             const payload = {
                 employeeId: user.id,
                 employeeName: user.name,
                 type: formData.type,
-                isEmergency: isEmergencyEligible ? Boolean(formData.isEmergency) : false,
+                isEmergency: formData.type.toLowerCase().includes('emergency'),
                 startDate: formData.startDate,
                 endDate: formData.endDate,
                 reason: formData.reason
@@ -1215,7 +1237,7 @@ const LeavesSection = ({ leaves, onRefresh }: any) => {
                                     <td className="px-4 py-3 text-xs text-brand-muted">
                                         <div className="flex flex-wrap items-center gap-1.5">
                                             <span>{formatLeaveTypeLabel(l.type)}</span>
-                                            {isEmergencyLeave(l) && (
+                                            {isEmergencyLeave(l) && !formatLeaveTypeLabel(l.type).toLowerCase().includes('emergency') && (
                                                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-rose-500/15 text-rose-600 border border-rose-500/30">
                                                     <AlertTriangle className="w-2.5 h-2.5" />
                                                     Emergency
@@ -1261,35 +1283,16 @@ const LeavesSection = ({ leaves, onRefresh }: any) => {
                                     value={formData.type} 
                                     onChange={e => {
                                         const nextType = e.target.value;
-                                        const supportsEmergency = nextType.toLowerCase().includes('sick') || nextType.toLowerCase().includes('casual');
-                                        setFormData({ ...formData, type: nextType, isEmergency: supportsEmergency ? formData.isEmergency : false });
+                                        setFormData({ ...formData, type: nextType, isEmergency: nextType.toLowerCase().includes('emergency') });
                                     }}
                                     className="w-full bg-brand-bg border border-brand-border rounded-xl p-3 text-brand-text text-sm focus:outline-none focus:ring-2 focus:ring-brand-primary/30"
                                 >
                                     <option value="Casual Leave">Casual Leave</option>
                                     <option value="Sick Leave">Sick Leave</option>
+                                    <option value="Emergency Leave">Emergency Leave</option>
                                     <option value="Vacation">Vacation</option>
                                 </select>
                             </div>
-                            {(formData.type === 'Sick Leave' || formData.type === 'Casual Leave') && (
-                                <label className="flex items-start gap-3 p-3.5 rounded-xl bg-rose-500/5 border border-rose-500/20 cursor-pointer hover:bg-rose-500/10 transition-colors">
-                                    <input
-                                        type="checkbox"
-                                        checked={formData.isEmergency}
-                                        onChange={e => setFormData({ ...formData, isEmergency: e.target.checked })}
-                                        className="mt-0.5 rounded border-rose-500/40 text-rose-600 focus:ring-0 cursor-pointer"
-                                    />
-                                    <div>
-                                        <span className="text-xs font-bold text-brand-text flex items-center gap-1.5">
-                                            <AlertTriangle className="w-3.5 h-3.5 text-rose-500" />
-                                            Mark as Emergency Request
-                                        </span>
-                                        <span className="text-[11px] text-brand-muted block mt-0.5">
-                                            Adds an Emergency classification alongside {formData.type}.
-                                        </span>
-                                    </div>
-                                </label>
-                            )}
                             <div className="grid grid-cols-2 gap-4">
                                 <div>
                                     <label className="text-xs font-bold text-brand-muted uppercase tracking-widest block mb-1.5">Start Date</label>
@@ -1734,20 +1737,26 @@ const HRPortal: React.FC = () => {
     const [employees, setEmployees] = useState<any[]>([]);
     const [leaves, setLeaves] = useState<any[]>([]);
     const [attendance, setAttendance] = useState<any[]>([]);
+    const [permissions, setPermissions] = useState<any[]>([]);
 
     const fetchAll = useCallback(async () => {
         try {
             const todayStr = new Date().toISOString().split('T')[0];
-            const [empRes, leavesRes, attRes] = await Promise.all([
+            const [empRes, leavesRes, attRes, permsRes] = await Promise.all([
                 api.get('/api/employees'),
                 api.get('/api/leaves'),
                 api.get(`/api/attendance?date=${todayStr}`),
+                api.get('/api/permissions'),
             ]);
             const allEmps = await empRes.json();
             const filteredEmps = Array.isArray(allEmps) ? allEmps.filter((e: any) => e.role !== 'admin' && e.role !== 'subadmin') : [];
             setEmployees(filteredEmps);
             setLeaves(sortLeavesNewestFirst(await leavesRes.json()));
             setAttendance(await attRes.json());
+            if (permsRes.ok) {
+                const permsData = await permsRes.json();
+                setPermissions(Array.isArray(permsData) ? permsData : []);
+            }
         } catch (e) { console.error(e); }
     }, []);
 
@@ -1767,7 +1776,7 @@ const HRPortal: React.FC = () => {
         switch (section) {
             case 'overview':     return <Overview employees={employees} leaves={leaves} attendance={attendance} onRefresh={fetchAll} />;
             case 'employees':    return <EmployeesSection employees={employees} onRefresh={fetchAll} />;
-            case 'attendance':   return <AttendanceSection attendance={attendance} employees={employees} />;
+            case 'attendance':   return <AttendanceSection attendance={attendance} employees={employees} leaves={leaves} permissions={permissions} />;
             case 'leaves':       return <LeavesSection leaves={leaves} employees={employees} onRefresh={fetchAll} />;
             case 'payroll':      return <AdminPayroll />;
             case 'permissions':  return <Permissions />;

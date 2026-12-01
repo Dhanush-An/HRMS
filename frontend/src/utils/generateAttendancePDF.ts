@@ -1,5 +1,12 @@
 import jsPDF from 'jspdf';
 import logo from '../assets/forge india logo.jpg';
+import {
+    findApprovedLeaveForDate,
+    findApprovedPermissionsForDate,
+    getApprovedLeaveDatesInMonth,
+    getApprovedPermissionsInMonth,
+    normalizeDateStr
+} from './attendanceUtils';
 
 const loadImage = (url: string): Promise<HTMLImageElement> => {
     return new Promise((resolve, reject) => {
@@ -44,7 +51,13 @@ const calculateWorkingHours = (checkIn?: string, checkOut?: string, dbWorkHours?
     }
 };
 
-export const generateAttendancePDF = async (employee: any, currentDate: Date, attendanceRecords: any[]) => {
+export const generateAttendancePDF = async (
+    employee: any,
+    currentDate: Date,
+    attendanceRecords: any[],
+    leavesRecords: any[] = [],
+    permissionsRecords: any[] = []
+) => {
     if (!employee) return;
 
     const doc = new jsPDF('p', 'mm', 'a4');
@@ -138,7 +151,7 @@ export const generateAttendancePDF = async (employee: any, currentDate: Date, at
     // Filter records for this month
     const yearMonthStr = `${year}-${String(monthIndex + 1).padStart(2, '0')}`;
     const monthlyAttendance = Array.isArray(attendanceRecords)
-        ? attendanceRecords.filter(r => r.date.startsWith(yearMonthStr))
+        ? attendanceRecords.filter(r => normalizeDateStr(r.date).startsWith(yearMonthStr))
         : [];
 
     let sundays = 0;
@@ -149,33 +162,39 @@ export const generateAttendancePDF = async (employee: any, currentDate: Date, at
     const presentCount = monthlyAttendance.filter(r => r.status === 'Present').length;
     const halfDayCount = monthlyAttendance.filter(r => r.status === 'Half Day').length;
     const lateCount = monthlyAttendance.filter(r => r.status === 'Late').length;
-    const leavesCount = monthlyAttendance.filter(r => r.status === 'Absent' || r.status === 'Leave').length;
+    const leavesCount = getApprovedLeaveDatesInMonth(leavesRecords, yearMonthStr, employee, monthlyAttendance).size;
+    const permissionsCount = getApprovedPermissionsInMonth(permissionsRecords, yearMonthStr, employee).length;
 
     const effectivePresent = presentCount + (halfDayCount * 0.5);
 
     // Stats Grid Draw
     doc.setFont('helvetica', 'bold');
-    doc.text('Present Days     :', 110, 45);
+    doc.text('Present Days     :', 110, 44);
     doc.setFont('helvetica', 'normal');
-    doc.text(`${effectivePresent} days`, 136, 45);
+    doc.text(`${effectivePresent} days`, 140, 44);
 
     doc.setFont('helvetica', 'bold');
-    doc.text('Late / Half        :', 110, 50);
+    doc.text('Late / Half Day  :', 110, 49);
     doc.setFont('helvetica', 'normal');
-    doc.text(`${lateCount} L / ${halfDayCount} H`, 136, 50);
+    doc.text(`${lateCount} Late / ${halfDayCount} Half Day`, 140, 49);
 
     doc.setFont('helvetica', 'bold');
-    doc.text('Leaves / Off     :', 110, 55);
+    doc.text('Leaves / Off     :', 110, 54);
     doc.setFont('helvetica', 'normal');
-    doc.text(`${leavesCount} Leaves / ${sundays} Off`, 136, 55);
+    doc.text(`${leavesCount} Leaves / ${sundays} Off`, 140, 54);
+
+    doc.setFont('helvetica', 'bold');
+    doc.text('Permissions      :', 110, 59);
+    doc.setFont('helvetica', 'normal');
+    doc.text(`${permissionsCount} Approved`, 140, 59);
 
     // Separator line
     doc.setDrawColor(200, 200, 200);
     doc.setLineWidth(0.2);
-    doc.line(10, 60, 200, 60);
+    doc.line(10, 63, 200, 63);
 
     // --- 3. ATTENDANCE TABLE ---
-    const startTableY = 66;
+    const startTableY = 68;
     doc.setFillColor(15, 36, 62);
     doc.rect(10, startTableY, 190, 7.5, 'F');
 
@@ -200,19 +219,28 @@ export const generateAttendancePDF = async (employee: any, currentDate: Date, at
     for (let day = 1; day <= daysInMonth; day++) {
         // Fetch or calculate status
         const dateStr = `${year}-${String(monthIndex + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-        let record = attendanceRecords.find(r => r.date === dateStr);
+        let record = attendanceRecords.find(r => normalizeDateStr(r.date) === dateStr);
+        const approvedLeave = findApprovedLeaveForDate(dateStr, leavesRecords, employee);
+        const dayPermissions = findApprovedPermissionsForDate(dateStr, permissionsRecords, employee);
 
         const dayDate = new Date(year, monthIndex, day);
         const today = new Date();
         today.setHours(0, 0, 0, 0);
         const isWeeklyOff = dayDate.getDay() === 0;
 
-        if (!record) {
+        if (!record || (record.status === 'Absent' && approvedLeave)) {
             if (isWeeklyOff) {
                 record = {
                     date: dateStr,
                     status: 'Sunday',
                     isWeeklyOff: true
+                };
+            } else if (approvedLeave) {
+                record = {
+                    date: dateStr,
+                    status: 'Leave',
+                    leaveType: approvedLeave.type,
+                    isSynthetic: true
                 };
             } else if (dayDate < today) {
                 record = {
@@ -265,8 +293,9 @@ export const generateAttendancePDF = async (employee: any, currentDate: Date, at
         // Color coding for status
         if (status === 'Present') doc.setTextColor(40, 167, 69);
         else if (status === 'Absent') doc.setTextColor(220, 53, 69);
+        else if (status === 'Leave') doc.setTextColor(217, 119, 6);
         else if (status === 'Sunday') doc.setTextColor(15, 36, 62);
-        else if (status === 'Half Day') doc.setTextColor(255, 193, 7);
+        else if (status === 'Half Day') doc.setTextColor(217, 119, 6);
         else if (status === 'Late') doc.setTextColor(23, 162, 184);
         else doc.setTextColor(100, 100, 100);
 
@@ -286,11 +315,20 @@ export const generateAttendancePDF = async (employee: any, currentDate: Date, at
             : '--:--';
             
         let modeVal = '--';
-        if (record && !record.isWeeklyOff && !record.isSynthetic) {
+        if (record?.leaveType && status === 'Leave') {
+            modeVal = record.leaveType;
+        } else if (record && !record.isWeeklyOff && !record.isSynthetic) {
             const mode = record.workMode === 'Work from Office' ? 'Office' : (record.workMode === 'Work from Home' ? 'Remote' : '');
             const loc = record.workLocation || '';
             modeVal = [mode, loc].filter(Boolean).join(' - ');
         }
+        if (dayPermissions.length > 0) {
+            const permNote = dayPermissions
+                .map((p: any) => `Perm ${p.startTime || ''}-${p.endTime || ''}`.trim())
+                .join(', ');
+            modeVal = modeVal && modeVal !== '--' ? `${modeVal} | ${permNote}` : permNote;
+        }
+        if (!modeVal) modeVal = '--';
 
         doc.text(checkInVal, 85, currentY + 4);
         doc.text(checkOutVal, 115, currentY + 4);

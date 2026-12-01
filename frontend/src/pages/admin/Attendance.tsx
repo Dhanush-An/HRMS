@@ -14,13 +14,23 @@ import {
     User,
     MoreVertical,
     CheckCircle,
-    MinusCircle
+    MinusCircle,
+    FileCheck
 } from 'lucide-react';
 import { cn } from '../../utils/cn';
 import api from '../../api';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
+import {
+    findApprovedLeaveForDate,
+    findApprovedPermissionsForDate,
+    getApprovedLeaveDatesInMonth,
+    getApprovedPermissionsInMonth,
+    isSundayDate,
+    matchesEmployeeRecord,
+    normalizeDateStr
+} from '../../utils/attendanceUtils';
 
 interface Employee {
     id: string;
@@ -93,13 +103,15 @@ const calculateWorkingHours = (checkIn?: string, checkOut?: string, dbWorkHours?
 const Attendance = () => {
     const [employees, setEmployees] = useState<Employee[]>([]);
     const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
+    const [leaves, setLeaves] = useState<any[]>([]);
+    const [permissions, setPermissions] = useState<any[]>([]);
     const [selectedDate, setSelectedDate] = useState<string>(new Date().toISOString().split('T')[0]);
     const [viewPeriod, setViewPeriod] = useState<'daily' | 'monthly'>('daily');
 
     // Report State
     const [reportMonth, setReportMonth] = useState(new Date().toISOString().slice(0, 7)); // YYYY-MM
     const [searchQuery, setSearchQuery] = useState('');
-    const [statusFilter, setStatusFilter] = useState<'All' | 'Present' | 'Absent' | 'Sunday'>('All');
+    const [statusFilter, setStatusFilter] = useState<'All' | 'Present' | 'Absent' | 'Leave' | 'Late' | 'Half Day' | 'Sunday'>('All');
     const [activeTab, setActiveTab] = useState<'attendance' | 'breaks'>('attendance');
 
     // Kebab menu state
@@ -135,22 +147,28 @@ const Attendance = () => {
             const url = viewPeriod === 'daily'
                 ? `/api/attendance?date=${selectedDate}`
                 : `/api/attendance?date=${reportMonth}`;
-            const [empRes, attRes] = await Promise.all([
+            const [empRes, attRes, leavesRes, permsRes] = await Promise.all([
                 api.get('/api/employees'),
-                api.get(url)
+                api.get(url),
+                api.get('/api/leaves'),
+                api.get('/api/permissions')
             ]);
 
-            const empData = await empRes.json();
-            let attData = await attRes.json();
+            const empData = empRes.ok ? await empRes.json() : [];
+            let attData = attRes.ok ? await attRes.json() : [];
+            const leavesData = leavesRes.ok ? await leavesRes.json() : [];
+            const permsData = permsRes.ok ? await permsRes.json() : [];
 
             if (viewPeriod === 'monthly') {
                 attData = Array.isArray(attData)
-                    ? attData.filter((r: any) => r && r.date && r.date.startsWith(reportMonth))
+                    ? attData.filter((r: any) => r && r.date && normalizeDateStr(r.date).startsWith(reportMonth))
                     : [];
             }
 
-            setEmployees(empData);
-            setAttendance(attData);
+            setEmployees(Array.isArray(empData) ? empData : []);
+            setAttendance(Array.isArray(attData) ? attData : []);
+            setLeaves(Array.isArray(leavesData) ? leavesData : []);
+            setPermissions(Array.isArray(permsData) ? permsData : []);
         } catch (error) {
             console.error("Error fetching data:", error);
         }
@@ -189,7 +207,13 @@ const Attendance = () => {
         return dates;
     };
 
-    const generateMonthlyRecords = (employeesList: Employee[], attendanceList: AttendanceRecord[], monthStr: string) => {
+    const generateMonthlyRecords = (
+        employeesList: Employee[],
+        attendanceList: AttendanceRecord[],
+        monthStr: string,
+        leavesList: any[] = leaves,
+        permissionsList: any[] = permissions
+    ) => {
         const dates = getDatesOfMonth(monthStr);
         const records: any[] = [];
         const todayStr = new Date().toISOString().split('T')[0];
@@ -200,20 +224,15 @@ const Attendance = () => {
         employeesList.forEach(emp => {
             pastAndTodayDates.forEach(dateStr => {
                 const record = attendanceList.find(r =>
-                    (
-                        r.employeeId === emp.id ||
-                        r.employeeId === (emp as any).employeeId ||
-                        r.employeeId === (emp as any).email ||
-                        r.employeeId === (emp as any).username
-                    ) &&
-                    r.date === dateStr
+                    matchesEmployeeRecord(r, emp) &&
+                    normalizeDateStr(r.date) === dateStr
                 );
+                const approvedLeave = findApprovedLeaveForDate(dateStr, leavesList, emp);
+                const dayPermissions = findApprovedPermissionsForDate(dateStr, permissionsList, emp);
+                const isSunday = isSundayDate(dateStr);
                 
-                const dateObj = new Date(dateStr);
-                const isSunday = dateObj.getDay() === 0;
-                
-                let finalRecord = record;
-                if (!finalRecord) {
+                let finalRecord: any = record;
+                if (!finalRecord || (finalRecord.status === 'Absent' && approvedLeave)) {
                     if (isSunday) {
                         finalRecord = {
                             id: `sunday-${emp.id}-${dateStr}`,
@@ -222,7 +241,18 @@ const Attendance = () => {
                             date: dateStr,
                             status: 'Sunday' as any,
                             isSunday: true
-                        } as any;
+                        };
+                    } else if (approvedLeave) {
+                        finalRecord = {
+                            id: `leave-${emp.id}-${dateStr}`,
+                            employeeId: emp.id,
+                            employeeName: emp.name,
+                            date: dateStr,
+                            status: 'Leave' as any,
+                            leaveType: approvedLeave.type,
+                            isApprovedLeave: true,
+                            isSyntheticLeave: true
+                        };
                     } else {
                         finalRecord = {
                             id: `absent-${emp.id}-${dateStr}`,
@@ -231,10 +261,13 @@ const Attendance = () => {
                             date: dateStr,
                             status: 'Absent' as any,
                             isSyntheticAbsent: true
-                        } as any;
+                        };
                     }
                 }
-                records.push(finalRecord);
+                records.push({
+                    ...finalRecord,
+                    permissions: dayPermissions
+                });
             });
         });
         
@@ -242,43 +275,54 @@ const Attendance = () => {
     };
 
     const getAttendanceStatus = (empId: string) => {
-        const emp = employees.find(e => e.id === empId || (e as any).employeeId === empId);
+        const emp = findEmployee(empId) || { id: empId, employeeId: empId };
         const record = attendance.find(r =>
-            (
-                r.employeeId === empId ||
-                (emp && r.employeeId === (emp as any).email) ||
-                (emp && r.employeeId === (emp as any).username)
-            ) &&
-            r.date === selectedDate
+            matchesEmployeeRecord(r, emp) &&
+            normalizeDateStr(r.date) === selectedDate
         );
-        if (!record) {
-            const date = new Date(selectedDate);
-            if (date.getDay() === 0) { // Sunday
+        const approvedLeave = findApprovedLeaveForDate(selectedDate, leaves, emp);
+        const dayPermissions = findApprovedPermissionsForDate(selectedDate, permissions, emp);
+
+        if (!record || (record.status === 'Absent' && approvedLeave)) {
+            if (isSundayDate(selectedDate)) {
                 return {
                     id: `sunday-${empId}-${selectedDate}`,
                     employeeId: empId,
                     date: selectedDate,
                     status: 'Sunday' as any,
-                    isSunday: true
-                } as any;
-            } else {
-                return {
-                    id: `absent-${empId}-${selectedDate}`,
-                    employeeId: empId,
-                    date: selectedDate,
-                    status: 'Absent' as any,
-                    isSyntheticAbsent: true
+                    isSunday: true,
+                    permissions: dayPermissions
                 } as any;
             }
+            if (approvedLeave) {
+                return {
+                    id: `leave-${empId}-${selectedDate}`,
+                    employeeId: empId,
+                    date: selectedDate,
+                    status: 'Leave' as any,
+                    leaveType: approvedLeave.type,
+                    isApprovedLeave: true,
+                    isSyntheticLeave: true,
+                    permissions: dayPermissions
+                } as any;
+            }
+            return {
+                id: `absent-${empId}-${selectedDate}`,
+                employeeId: empId,
+                date: selectedDate,
+                status: 'Absent' as any,
+                isSyntheticAbsent: true,
+                permissions: dayPermissions
+            } as any;
         }
-        return record;
+        return { ...record, permissions: dayPermissions };
     };
 
 
 
     // Change attendance status from the kebab menu
     const handleChangeStatus = async (empId: string, newStatus: 'Present' | 'Half Day' | 'Absent', record?: AttendanceRecord, date?: string) => {
-        const emp = employees.find(e => e.id === empId || (e as any).employeeId === empId);
+        const emp = findEmployee(empId);
         if (emp && (emp.status === 'Inactive' || emp.status === 'Suspended')) {
             alert(`Cannot mark or create attendance for ${emp.status.toLowerCase()} employee.`);
             return;
@@ -288,12 +332,11 @@ const Attendance = () => {
         const targetDate = date || selectedDate;
         setOpenMenuId(null);
         try {
-            if (targetRecord && targetRecord.id && !(targetRecord as any).isWeeklyOff && !(targetRecord as any).isSunday && !(targetRecord as any).isSyntheticAbsent && !(targetRecord as any).isFuture) {
+            if (targetRecord && targetRecord.id && !(targetRecord as any).isWeeklyOff && !(targetRecord as any).isSunday && !(targetRecord as any).isSyntheticAbsent && !(targetRecord as any).isSyntheticLeave && !(targetRecord as any).isFuture) {
                 // Update existing record
                 await api.put(`/api/attendance/${targetRecord.id}`, { status: newStatus });
             } else {
                 // Create a new attendance record
-                const emp = employees.find(e => e.id === empId);
                 await api.post('/api/attendance', {
                     employeeId: empId,
                     employeeName: emp?.name || '',
@@ -340,13 +383,26 @@ const Attendance = () => {
         }
     };
 
+    const filterByStatus = (record: any) => {
+        if (statusFilter === 'All') return true;
+        if (!record) return false;
+        if (statusFilter === 'Present') return ['Present', 'Late', 'Half Day'].includes(record.status);
+        return record.status === statusFilter;
+    };
+
     // Report Generation Logic
     const fetchMonthlyData = async () => {
         try {
-            const response = await api.get('/api/attendance');
-            const rawData = await response.json();
+            const [attRes, leavesRes, permsRes] = await Promise.all([
+                api.get(`/api/attendance?date=${reportMonth}`),
+                api.get('/api/leaves'),
+                api.get('/api/permissions')
+            ]);
+            const rawData = attRes.ok ? await attRes.json() : [];
+            const rawLeaves = leavesRes.ok ? await leavesRes.json() : leaves;
+            const rawPerms = permsRes.ok ? await permsRes.json() : permissions;
             const allData: AttendanceRecord[] = Array.isArray(rawData) ? rawData : [];
-            const filteredAttendance = allData.filter(r => r && r.date && r.date.startsWith(reportMonth));
+            const filteredAttendance = allData.filter(r => r && r.date && normalizeDateStr(r.date).startsWith(reportMonth));
             
             // Filter active employees based on search query if any
             const filteredEmployees = activeEmployees.filter(emp =>
@@ -355,16 +411,16 @@ const Attendance = () => {
                 emp.department.toLowerCase().includes(searchQuery.toLowerCase())
             );
             
-            const records = generateMonthlyRecords(filteredEmployees, filteredAttendance, reportMonth);
+            const records = generateMonthlyRecords(
+                filteredEmployees,
+                filteredAttendance,
+                reportMonth,
+                Array.isArray(rawLeaves) ? rawLeaves : leaves,
+                Array.isArray(rawPerms) ? rawPerms : permissions
+            );
             
             // Filter by status if not All
-            return records.filter(r => {
-                if (statusFilter === 'All') return true;
-                if (statusFilter === 'Present') return ['Present', 'Late', 'Half Day'].includes(r.status);
-                if (statusFilter === 'Absent') return r.status === 'Absent';
-                if (statusFilter === 'Sunday') return r.status === 'Sunday';
-                return true;
-            });
+            return records.filter(filterByStatus);
         } catch (error) {
             console.error("Error fetching report data:", error);
             return [];
@@ -380,18 +436,22 @@ const Attendance = () => {
 
         const tableData = data.map(r => {
             const emp = findEmployee(r.employeeId);
+            const permLabel = Array.isArray(r.permissions) && r.permissions.length > 0
+                ? r.permissions.map((p: any) => `${p.startTime || ''}-${p.endTime || ''}`).join(', ')
+                : '-';
             return [
                 emp?.name || (r as any).employeeName || r.employeeId,
                 r.date,
-                r.status,
+                r.leaveType ? `${r.status} (${r.leaveType})` : r.status,
                 r.checkIn || '-',
                 r.checkOut || '-',
-                calculateWorkingHours(r.checkIn, r.checkOut, r.workHours)
+                calculateWorkingHours(r.checkIn, r.checkOut, r.workHours),
+                permLabel
             ];
         });
 
         autoTable(doc, {
-            head: [['Employee', 'Date', 'Status', 'Check In', 'Check Out', 'Work Hours']],
+            head: [['Employee', 'Date', 'Status', 'Check In', 'Check Out', 'Work Hours', 'Permissions']],
             body: tableData,
             startY: 30,
         });
@@ -403,13 +463,17 @@ const Attendance = () => {
         const data = await fetchMonthlyData();
         const excelData = data.map(r => {
             const emp = findEmployee(r.employeeId);
+            const permLabel = Array.isArray(r.permissions) && r.permissions.length > 0
+                ? r.permissions.map((p: any) => `${p.startTime || ''}-${p.endTime || ''}`).join(', ')
+                : '-';
             return {
                 Employee: emp?.name || (r as any).employeeName || r.employeeId,
                 Date: r.date,
-                Status: r.status,
+                Status: r.leaveType ? `${r.status} (${r.leaveType})` : r.status,
                 'Check In': r.checkIn || '-',
                 'Check Out': r.checkOut || '-',
-                'Work Hours': calculateWorkingHours(r.checkIn, r.checkOut, r.workHours)
+                'Work Hours': calculateWorkingHours(r.checkIn, r.checkOut, r.workHours),
+                Permissions: permLabel
             };
         });
 
@@ -421,7 +485,7 @@ const Attendance = () => {
 
     const getMonthlyStats = () => {
         if (!Array.isArray(employees) || !Array.isArray(attendance)) {
-            return { present: 0, absent: 0, late: 0, halfDay: 0 };
+            return { present: 0, absent: 0, leaves: 0, late: 0, halfDay: 0, permissions: 0 };
         }
         const allMonthlyRecords = generateMonthlyRecords(activeEmployees, attendance, reportMonth);
         
@@ -436,27 +500,51 @@ const Attendance = () => {
             else if (r.status === 'Late') late++;
             else if (r.status === 'Half Day') halfDay++;
         });
+
+        const leavesCount = activeEmployees.reduce(
+            (sum, emp) => sum + getApprovedLeaveDatesInMonth(leaves, reportMonth, emp, attendance).size,
+            0
+        );
+        const permissionsCount = activeEmployees.reduce(
+            (sum, emp) => sum + getApprovedPermissionsInMonth(permissions, reportMonth, emp).length,
+            0
+        );
         
-        return { present, absent, late, halfDay };
+        return { present, absent, leaves: leavesCount, late, halfDay, permissions: permissionsCount };
     };
 
     // Stats Calculation
     const monthlyStats = getMonthlyStats();
-    const isSelectedDateSunday = new Date(selectedDate).getDay() === 0;
+    const isSelectedDateSunday = isSundayDate(selectedDate);
+    const dailyActiveRecords = viewPeriod === 'daily'
+        ? activeEmployees.map(emp => getAttendanceStatus(emp.id))
+        : [];
+    const dailyPermissionsCount = viewPeriod === 'daily'
+        ? activeEmployees.reduce(
+            (sum, emp) => sum + findApprovedPermissionsForDate(selectedDate, permissions, emp).length,
+            0
+        )
+        : 0;
 
     const stats = {
         present: viewPeriod === 'daily'
-            ? (Array.isArray(attendance) ? attendance.filter(r => ['Present', 'Late', 'Half Day'].includes(r.status)).length : 0)
+            ? dailyActiveRecords.filter(r => ['Present', 'Late', 'Half Day'].includes(r.status)).length
             : monthlyStats.present,
         absent: viewPeriod === 'daily'
-            ? (isSelectedDateSunday ? 0 : Math.max((activeEmployees?.length || 0) - (Array.isArray(attendance) ? attendance.filter(r => ['Present', 'Late', 'Half Day'].includes(r.status)).length : 0), 0))
+            ? (isSelectedDateSunday ? 0 : dailyActiveRecords.filter(r => r.status === 'Absent').length)
             : monthlyStats.absent,
+        leaves: viewPeriod === 'daily'
+            ? dailyActiveRecords.filter(r => r.status === 'Leave').length
+            : monthlyStats.leaves,
         late: viewPeriod === 'daily'
-            ? (Array.isArray(attendance) ? attendance.filter(r => r.status === 'Late').length : 0)
+            ? dailyActiveRecords.filter(r => r.status === 'Late').length
             : monthlyStats.late,
         halfDay: viewPeriod === 'daily'
-            ? (Array.isArray(attendance) ? attendance.filter(r => r.status === 'Half Day').length : 0)
+            ? dailyActiveRecords.filter(r => r.status === 'Half Day').length
             : monthlyStats.halfDay,
+        permissions: viewPeriod === 'daily'
+            ? dailyPermissionsCount
+            : monthlyStats.permissions,
     };
 
     const tableRows = viewPeriod === 'daily'
@@ -474,14 +562,7 @@ const Attendance = () => {
                     date: selectedDate
                 };
             })
-            .filter(row => {
-                if (statusFilter === 'All') return true;
-                if (!row.record) return false;
-                if (statusFilter === 'Present') return ['Present', 'Late', 'Half Day'].includes(row.record.status);
-                if (statusFilter === 'Absent') return row.record.status === 'Absent';
-                if (statusFilter === 'Sunday') return row.record.status === 'Sunday';
-                return true;
-            })
+            .filter(row => filterByStatus(row.record))
         : (() => {
             const filteredEmployees = activeEmployees.filter(emp =>
                 !searchQuery ||
@@ -502,14 +583,7 @@ const Attendance = () => {
                     date: record.date
                 };
             })
-            .filter(row => {
-                if (statusFilter === 'All') return true;
-                if (!row.record) return false;
-                if (statusFilter === 'Present') return ['Present', 'Late', 'Half Day'].includes(row.record.status);
-                if (statusFilter === 'Absent') return row.record.status === 'Absent';
-                if (statusFilter === 'Sunday') return row.record.status === 'Sunday';
-                return true;
-            })
+            .filter(row => filterByStatus(row.record))
             .sort((a, b) => b.date.localeCompare(a.date) || a.emp.name.localeCompare(b.emp.name));
         })();
 
@@ -605,52 +679,77 @@ const Attendance = () => {
             {activeTab === 'attendance' ? (
                 <>
                     {/* Stats Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-                <div className="bg-brand-surface border border-brand-border p-6 rounded-2xl shadow-sm hover:shadow-md transition-all group">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
+                <div className="bg-brand-surface border border-brand-border p-5 rounded-2xl shadow-sm hover:shadow-md transition-all group">
                     <div className="flex justify-between items-start">
                         <div>
                             <p className="text-status-approved text-[10px] font-black uppercase tracking-widest mb-2">Present</p>
                             <h3 className="text-3xl font-black text-brand-text leading-none">{stats.present}</h3>
                         </div>
-                        <div className="p-3 bg-status-approved/10 rounded-xl">
+                        <div className="p-2.5 bg-status-approved/10 rounded-xl">
                             <UserCheck className="w-5 h-5 text-status-approved" />
                         </div>
                     </div>
                 </div>
-                <div className="bg-brand-surface border border-brand-border p-6 rounded-2xl shadow-sm hover:shadow-md transition-all group">
+                <div className="bg-brand-surface border border-brand-border p-5 rounded-2xl shadow-sm hover:shadow-md transition-all group">
                     <div className="flex justify-between items-start">
                         <div>
                             <p className="text-status-rejected text-[10px] font-black uppercase tracking-widest mb-2">Absent</p>
                             <h3 className="text-3xl font-black text-brand-text leading-none">{stats.absent}</h3>
                         </div>
-                        <div className="p-3 bg-status-rejected/10 rounded-xl">
+                        <div className="p-2.5 bg-status-rejected/10 rounded-xl">
                             <XCircle className="w-5 h-5 text-status-rejected" />
                         </div>
                     </div>
                 </div>
-                <div className="bg-brand-surface border border-brand-border p-6 rounded-2xl shadow-sm hover:shadow-md transition-all group">
+                <div className="bg-brand-surface border border-brand-border p-5 rounded-2xl shadow-sm hover:shadow-md transition-all group">
+                    <div className="flex justify-between items-start">
+                        <div>
+                            <p className="text-amber-500 text-[10px] font-black uppercase tracking-widest mb-2">Leaves</p>
+                            <h3 className="text-3xl font-black text-brand-text leading-none">{stats.leaves}</h3>
+                        </div>
+                        <div className="p-2.5 bg-amber-500/10 rounded-xl">
+                            <Calendar className="w-5 h-5 text-amber-500" />
+                        </div>
+                    </div>
+                </div>
+                <div className="bg-brand-surface border border-brand-border p-5 rounded-2xl shadow-sm hover:shadow-md transition-all group">
                     <div className="flex justify-between items-start">
                         <div>
                             <p className="text-status-pending text-[10px] font-black uppercase tracking-widest mb-2">Late</p>
                             <h3 className="text-3xl font-black text-brand-text leading-none">{stats.late}</h3>
                         </div>
-                        <div className="p-3 bg-status-pending/10 rounded-xl">
+                        <div className="p-2.5 bg-status-pending/10 rounded-xl">
                             <Clock className="w-5 h-5 text-status-pending" />
                         </div>
                     </div>
                 </div>
-                <div className="bg-brand-surface border border-brand-border p-6 rounded-2xl shadow-sm hover:shadow-md transition-all group">
+                <div className="bg-brand-surface border border-brand-border p-5 rounded-2xl shadow-sm hover:shadow-md transition-all group">
                     <div className="flex justify-between items-start">
                         <div>
-                            <p className="text-brand-primary text-[10px] font-black uppercase tracking-widest mb-2">
-                                {viewPeriod === 'monthly' ? 'Half Day' : (new Date(selectedDate).getDay() === 0 ? 'Status' : 'Half Day')}
+                            <p className="text-status-info text-[10px] font-black uppercase tracking-widest mb-2">
+                                Half Day
                             </p>
                             <h3 className="text-3xl font-black text-brand-text leading-none">
-                                {viewPeriod === 'monthly' ? stats.halfDay : (new Date(selectedDate).getDay() === 0 ? 'OFF' : stats.halfDay)}
+                                {stats.halfDay}
                             </h3>
+                            {viewPeriod === 'daily' && isSelectedDateSunday && (
+                                <span className="text-[9px] font-bold text-brand-muted uppercase tracking-wider block mt-1">Weekly Off</span>
+                            )}
                         </div>
-                        <div className="p-3 bg-brand-primary/10 rounded-xl">
-                            {viewPeriod === 'monthly' ? <AlertCircle className="w-5 h-5 text-status-info" /> : (new Date(selectedDate).getDay() === 0 ? <Calendar className="w-5 h-5 text-brand-primary" /> : <AlertCircle className="w-5 h-5 text-status-info" />)}
+                        <div className="p-2.5 bg-status-info/10 rounded-xl">
+                            <AlertCircle className="w-5 h-5 text-status-info" />
+                        </div>
+                    </div>
+                </div>
+                <div className="bg-brand-surface border border-brand-border p-5 rounded-2xl shadow-sm hover:shadow-md transition-all group">
+                    <div className="flex justify-between items-start">
+                        <div>
+                            <p className="text-indigo-500 text-[10px] font-black uppercase tracking-widest mb-2">Permissions</p>
+                            <h3 className="text-3xl font-black text-brand-text leading-none">{stats.permissions}</h3>
+                        </div>
+                        <div className="p-2.5 bg-indigo-500/10 rounded-xl">
+                            <FileCheck className="w-5 h-5 text-indigo-500" />
                         </div>
                     </div>
                 </div>
@@ -671,6 +770,9 @@ const Attendance = () => {
                             <option value="All">All</option>
                             <option value="Present">Present</option>
                             <option value="Absent">Absent</option>
+                            <option value="Leave">Leave</option>
+                            <option value="Late">Late</option>
+                            <option value="Half Day">Half Day</option>
                             <option value="Sunday">Sunday</option>
                         </select>
                         <div className="relative flex-1 md:w-64">
@@ -724,29 +826,44 @@ const Attendance = () => {
                                             </td>
                                         )}
                                         <td className="px-4 py-4 whitespace-nowrap">
-                                            <div className="flex items-center gap-2">
-                                                <div className={cn(
-                                                    "w-2 h-2 rounded-full",
-                                                    record?.status === 'Present' ? "bg-status-approved" :
-                                                        record?.status === 'Absent' ? "bg-status-rejected" :
-                                                            record?.status === 'Late' ? "bg-status-pending" :
-                                                                record?.status === 'Half Day' ? "bg-status-info" :
-                                                                    (record as any)?.isWeeklyOff || record?.status === 'Sunday' ? "bg-brand-primary" :
-                                                                        "bg-brand-muted/30"
-                                                )} />
-                                                <span className={cn(
-                                                    "text-xs font-bold",
-                                                    record?.status === 'Present' ? "text-status-approved" :
-                                                        record?.status === 'Absent' ? "text-status-rejected" :
-                                                            record?.status === 'Late' ? "text-status-pending" :
-                                                                record?.status === 'Half Day' ? "text-status-info" :
-                                                                    (record as any)?.isWeeklyOff || record?.status === 'Sunday' ? "text-brand-primary" :
-                                                                        "text-brand-muted"
-                                                )}>
-                                                    {record?.status === 'Sunday' ? 'Sunday' : 
-                                                     (record as any)?.isWeeklyOff ? 'Weekly Off' : 
-                                                     (record?.status || 'Not Marked')}
-                                                </span>
+                                            <div className="flex flex-col gap-1">
+                                                <div className="flex items-center gap-2">
+                                                    <div className={cn(
+                                                        "w-2 h-2 rounded-full",
+                                                        record?.status === 'Present' ? "bg-status-approved" :
+                                                            record?.status === 'Absent' ? "bg-status-rejected" :
+                                                                record?.status === 'Leave' ? "bg-amber-500" :
+                                                                    record?.status === 'Late' ? "bg-status-pending" :
+                                                                        record?.status === 'Half Day' ? "bg-status-info" :
+                                                                            (record as any)?.isWeeklyOff || record?.status === 'Sunday' ? "bg-brand-primary" :
+                                                                                "bg-brand-muted/30"
+                                                    )} />
+                                                    <span className={cn(
+                                                        "text-xs font-bold",
+                                                        record?.status === 'Present' ? "text-status-approved" :
+                                                            record?.status === 'Absent' ? "text-status-rejected" :
+                                                                record?.status === 'Leave' ? "text-amber-500" :
+                                                                    record?.status === 'Late' ? "text-status-pending" :
+                                                                        record?.status === 'Half Day' ? "text-status-info" :
+                                                                            (record as any)?.isWeeklyOff || record?.status === 'Sunday' ? "text-brand-primary" :
+                                                                                "text-brand-muted"
+                                                    )}>
+                                                        {record?.status === 'Sunday' ? 'Sunday' : 
+                                                         (record as any)?.isWeeklyOff ? 'Weekly Off' : 
+                                                         (record?.status || 'Not Marked')}
+                                                    </span>
+                                                </div>
+                                                {(record as any)?.leaveType && (
+                                                    <span className="text-[10px] font-bold text-amber-600/80 pl-4">
+                                                        {(record as any).leaveType}
+                                                    </span>
+                                                )}
+                                                {Array.isArray((record as any)?.permissions) && (record as any).permissions.length > 0 && (
+                                                    <span className="inline-flex items-center gap-1 text-[10px] font-black text-indigo-500 bg-indigo-500/10 border border-indigo-500/20 rounded-md px-2 py-0.5 w-fit">
+                                                        <FileCheck className="w-3 h-3" />
+                                                        Perm {(record as any).permissions[0].startTime}-{(record as any).permissions[0].endTime}
+                                                    </span>
+                                                )}
                                             </div>
                                         </td>
                                         <td className="px-4 py-4 whitespace-nowrap">
@@ -891,18 +1008,26 @@ const Attendance = () => {
                                             </div>
                                         </div>
                                     </div>
-                                    <div className={cn(
-                                        "px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest border",
-                                        record?.status === 'Present' ? "bg-status-approved/10 text-status-approved border-status-approved/20" :
-                                            record?.status === 'Absent' ? "bg-status-rejected/10 text-status-rejected border-status-rejected/20" :
-                                                record?.status === 'Late' ? "bg-status-pending/10 text-status-pending border-status-pending/20" :
-                                                    record?.status === 'Half Day' ? "bg-status-info/10 text-status-info border-status-info/20" :
-                                                        (record as any)?.isWeeklyOff || record?.status === 'Sunday' ? "bg-brand-primary/10 text-brand-primary border-brand-primary/20" :
-                                                            "bg-brand-muted/10 text-brand-muted border-brand-muted/20"
-                                    )}>
-                                        {record?.status === 'Sunday' ? 'Sunday' : 
-                                         (record as any)?.isWeeklyOff ? 'OFF' : 
-                                         (record?.status || 'N/A')}
+                                    <div className="flex flex-col items-end gap-1">
+                                        <div className={cn(
+                                            "px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest border",
+                                            record?.status === 'Present' ? "bg-status-approved/10 text-status-approved border-status-approved/20" :
+                                                record?.status === 'Absent' ? "bg-status-rejected/10 text-status-rejected border-status-rejected/20" :
+                                                    record?.status === 'Leave' ? "bg-amber-500/10 text-amber-500 border-amber-500/20" :
+                                                        record?.status === 'Late' ? "bg-status-pending/10 text-status-pending border-status-pending/20" :
+                                                            record?.status === 'Half Day' ? "bg-status-info/10 text-status-info border-status-info/20" :
+                                                                (record as any)?.isWeeklyOff || record?.status === 'Sunday' ? "bg-brand-primary/10 text-brand-primary border-brand-primary/20" :
+                                                                    "bg-brand-muted/10 text-brand-muted border-brand-muted/20"
+                                        )}>
+                                            {record?.status === 'Sunday' ? 'Sunday' : 
+                                             (record as any)?.isWeeklyOff ? 'OFF' : 
+                                             (record?.status || 'N/A')}
+                                        </div>
+                                        {Array.isArray((record as any)?.permissions) && (record as any).permissions.length > 0 && (
+                                            <span className="text-[9px] font-black text-indigo-500 uppercase">
+                                                Perm {(record as any).permissions[0].startTime}-{(record as any).permissions[0].endTime}
+                                            </span>
+                                        )}
                                     </div>
                                 </div>
 

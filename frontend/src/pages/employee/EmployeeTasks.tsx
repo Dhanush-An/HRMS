@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import api from '../../api';
 import {
     Calendar,
@@ -12,9 +12,12 @@ import {
     X,
     MessageSquare,
     ChevronRight,
-    Sparkles
+    Sparkles,
+    Download,
+    Loader2
 } from 'lucide-react';
 import { cn } from '../../utils/cn';
+import { generateDailyReportPDF, filterTasksByDateRange, type DailyReportRow } from '../../utils/generateDailyReportPDF';
 
 interface Task {
     id: string;
@@ -34,6 +37,12 @@ const EmployeeTasks = () => {
     const [isEditing, setIsEditing] = useState(false);
     const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
     const [filterDate, setFilterDate] = useState(new Date().toISOString().split('T')[0]);
+    const [showReportModal, setShowReportModal] = useState(false);
+    const [reportFromDate, setReportFromDate] = useState(new Date().toISOString().split('T')[0]);
+    const [reportToDate, setReportToDate] = useState(new Date().toISOString().split('T')[0]);
+    const [allRangeTasks, setAllRangeTasks] = useState<Task[]>([]);
+    const [rangeLoading, setRangeLoading] = useState(false);
+    const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
 
     // Get user from local storage
     const userStr = localStorage.getItem('user');
@@ -58,7 +67,7 @@ const EmployeeTasks = () => {
     const fetchData = async () => {
         setLoading(true);
         try {
-            const response = await api.get(`/api/tasks?employeeId=${currentEmployeeId}`);
+            const response = await api.get(`/api/tasks?employeeId=${encodeURIComponent(currentEmployeeId)}`);
             const data = await response.json();
 
             const filteredTasks = Array.isArray(data) ? data.filter((task: Task) =>
@@ -71,6 +80,82 @@ const EmployeeTasks = () => {
             console.error("Error fetching tasks:", error);
         } finally {
             setLoading(false);
+        }
+    };
+
+    const handleOpenReportModal = async () => {
+        const baseDate = filterDate || new Date().toISOString().split('T')[0];
+        setReportFromDate(`${baseDate.slice(0, 8)}01`);
+        setReportToDate(baseDate);
+        setShowReportModal(true);
+        setRangeLoading(true);
+        try {
+            const response = await api.get(`/api/tasks?employeeId=${encodeURIComponent(currentEmployeeId)}`);
+            const data = response.ok ? await response.json() : [];
+            const ownTasks = Array.isArray(data)
+                ? data.filter((task: Task) => task.employeeId === currentEmployeeId)
+                : [];
+            setAllRangeTasks(ownTasks);
+        } catch (error) {
+            console.error("Error fetching range tasks:", error);
+            setAllRangeTasks(tasks);
+        } finally {
+            setRangeLoading(false);
+        }
+    };
+
+    const applyRangePreset = (preset: 'today' | 'last7' | 'month') => {
+        const now = new Date();
+        const todayStr = now.toISOString().split('T')[0];
+        if (preset === 'today') {
+            setReportFromDate(todayStr);
+            setReportToDate(todayStr);
+        } else if (preset === 'last7') {
+            const prev = new Date(now);
+            prev.setDate(now.getDate() - 6);
+            setReportFromDate(prev.toISOString().split('T')[0]);
+            setReportToDate(todayStr);
+        } else {
+            setReportFromDate(`${todayStr.slice(0, 8)}01`);
+            setReportToDate(todayStr);
+        }
+    };
+
+    const rangeFilteredTasks = useMemo(() => {
+        if (!reportFromDate || !reportToDate || reportFromDate > reportToDate) return [];
+        return filterTasksByDateRange(allRangeTasks, reportFromDate, reportToDate);
+    }, [allRangeTasks, reportFromDate, reportToDate]);
+
+    const handleDownloadEmployeeRangePDF = async () => {
+        if (!reportFromDate || !reportToDate || reportFromDate > reportToDate || rangeFilteredTasks.length === 0) {
+            return;
+        }
+        setIsDownloadingPdf(true);
+        try {
+            const rows: DailyReportRow[] = rangeFilteredTasks.map((t) => ({
+                date: String(t.date || '').slice(0, 10),
+                employeeName: user?.name || currentEmployeeId,
+                employeeId: currentEmployeeId,
+                projectName: t.projectName || '-',
+                type: t.type || 'Work Report',
+                description: t.description || '-',
+                priority: t.priority || 'Medium',
+                status: t.status || 'Completed'
+            }));
+
+            await generateDailyReportPDF({
+                title: 'Employee Daily Activity Report',
+                fromDate: reportFromDate,
+                toDate: reportToDate,
+                employeeScope: user?.name || currentEmployeeId,
+                rows
+            });
+            setShowReportModal(false);
+        } catch (err) {
+            console.error('Failed to download daily report PDF:', err);
+            alert('Failed to download daily report PDF.');
+        } finally {
+            setIsDownloadingPdf(false);
         }
     };
 
@@ -137,7 +222,7 @@ const EmployeeTasks = () => {
                     <p className="text-brand-muted font-medium">Documenting today's progress for tomorrow's success.</p>
                 </div>
 
-                <div className="flex items-center gap-4 w-full md:w-auto">
+                <div className="flex flex-wrap items-center gap-3 w-full md:w-auto">
                     <div className="relative flex-1 md:w-48 group">
                         <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-brand-muted" />
                         <input
@@ -147,6 +232,15 @@ const EmployeeTasks = () => {
                             className="w-full bg-brand-surface text-brand-text border border-brand-border rounded-xl py-2 pl-10 pr-4 focus:ring-2 focus:ring-brand-primary/50 outline-none transition-all font-bold text-xs"
                         />
                     </div>
+
+                    <button
+                        type="button"
+                        onClick={handleOpenReportModal}
+                        className="bg-brand-surface text-brand-text border border-brand-border px-5 py-2.5 rounded-xl font-black flex items-center gap-2 transition-all hover:border-brand-primary hover:text-brand-primary active:scale-95 shadow-sm text-xs uppercase tracking-widest"
+                    >
+                        <Download className="w-4 h-4 text-brand-primary" />
+                        Download Report
+                    </button>
 
                     <button
                         onClick={handleOpenModal}
@@ -283,6 +377,117 @@ const EmployeeTasks = () => {
                     </div>
                 </div>
             </div>
+
+            {/* Download Date-Range Report Modal */}
+            {showReportModal && (
+                <div
+                    className="fixed inset-0 bg-brand-bg/80 backdrop-blur-md flex items-center justify-center z-[100] p-4"
+                    onClick={() => setShowReportModal(false)}
+                >
+                    <div
+                        className="bg-brand-surface border border-brand-border rounded-[2rem] w-full max-w-md p-6 md:p-8 shadow-2xl relative"
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                        <div className="flex justify-between items-center mb-6 pb-4 border-b border-brand-border">
+                            <div>
+                                <h2 className="text-xl font-black text-brand-text tracking-tight uppercase">Download Daily Report</h2>
+                                <p className="text-brand-muted text-[10px] font-bold uppercase tracking-widest mt-1">
+                                    Select calendar dates for your report
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setShowReportModal(false)}
+                                className="p-2 hover:bg-brand-bg rounded-xl text-brand-muted hover:text-brand-text transition-colors"
+                            >
+                                <X className="w-5 h-5" />
+                            </button>
+                        </div>
+
+                        <div className="space-y-5">
+                            <div className="flex flex-wrap gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => applyRangePreset('today')}
+                                    className="px-3 py-1.5 rounded-lg bg-brand-bg border border-brand-border text-[10px] font-black uppercase tracking-widest text-brand-muted hover:text-brand-primary hover:border-brand-primary/40 transition-colors"
+                                >
+                                    Today
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => applyRangePreset('last7')}
+                                    className="px-3 py-1.5 rounded-lg bg-brand-bg border border-brand-border text-[10px] font-black uppercase tracking-widest text-brand-muted hover:text-brand-primary hover:border-brand-primary/40 transition-colors"
+                                >
+                                    Last 7 Days
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => applyRangePreset('month')}
+                                    className="px-3 py-1.5 rounded-lg bg-brand-bg border border-brand-border text-[10px] font-black uppercase tracking-widest text-brand-muted hover:text-brand-primary hover:border-brand-primary/40 transition-colors"
+                                >
+                                    This Month
+                                </button>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                <div>
+                                    <label className="text-brand-muted text-[10px] font-black uppercase tracking-widest pl-1 block mb-2">From Date</label>
+                                    <input
+                                        type="date"
+                                        value={reportFromDate}
+                                        onChange={(e) => setReportFromDate(e.target.value)}
+                                        className="w-full bg-brand-bg border border-brand-border rounded-xl p-3 text-brand-text font-bold text-xs outline-none focus:ring-2 focus:ring-brand-primary/30"
+                                    />
+                                </div>
+                                <div>
+                                    <label className="text-brand-muted text-[10px] font-black uppercase tracking-widest pl-1 block mb-2">To Date</label>
+                                    <input
+                                        type="date"
+                                        value={reportToDate}
+                                        min={reportFromDate}
+                                        onChange={(e) => setReportToDate(e.target.value)}
+                                        className="w-full bg-brand-bg border border-brand-border rounded-xl p-3 text-brand-text font-bold text-xs outline-none focus:ring-2 focus:ring-brand-primary/30"
+                                    />
+                                </div>
+                            </div>
+
+                            <div className="bg-brand-bg border border-brand-border rounded-xl p-4">
+                                <span className="text-[10px] font-black uppercase tracking-widest text-brand-muted block">Matching Entries</span>
+                                {rangeLoading ? (
+                                    <span className="text-xs font-bold text-brand-text flex items-center gap-2 mt-1">
+                                        <Loader2 className="w-3.5 h-3.5 animate-spin text-brand-primary" /> Loading entries...
+                                    </span>
+                                ) : reportFromDate > reportToDate ? (
+                                    <span className="text-xs font-bold text-rose-500 mt-1 block">From Date must be on or before To Date.</span>
+                                ) : (
+                                    <span className="text-xs font-bold text-brand-text mt-1 block">
+                                        {rangeFilteredTasks.length} {rangeFilteredTasks.length === 1 ? 'entry' : 'entries'} found ({reportFromDate} to {reportToDate})
+                                    </span>
+                                )}
+                            </div>
+
+                            <div className="flex gap-3 pt-2">
+                                <button
+                                    type="button"
+                                    onClick={() => setShowReportModal(false)}
+                                    className="flex-1 bg-brand-bg text-brand-muted py-3 px-4 rounded-xl font-black uppercase tracking-widest text-[10px] border border-brand-border hover:text-brand-text transition-colors"
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={handleDownloadEmployeeRangePDF}
+                                    disabled={rangeLoading || isDownloadingPdf || !reportFromDate || !reportToDate || reportFromDate > reportToDate || rangeFilteredTasks.length === 0}
+                                    className="flex-[2] bg-brand-primary text-white py-3 px-4 rounded-xl font-black uppercase tracking-widest text-[10px] flex items-center justify-center gap-2 hover:opacity-90 transition-all shadow-lg shadow-brand-primary/20 disabled:opacity-40 disabled:cursor-not-allowed"
+                                >
+                                    {isDownloadingPdf ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+                                    Download PDF
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            )}
 
             {/* Premium Entry Modal */}
             {showModal && (

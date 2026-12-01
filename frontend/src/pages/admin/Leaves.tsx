@@ -121,12 +121,9 @@ const Leaves = () => {
         }
 
         try {
-            const isEmergencyEligible =
-                formData.type.toLowerCase().includes('sick') ||
-                formData.type.toLowerCase().includes('casual');
             const payload = {
                 ...formData,
-                isEmergency: isEmergencyEligible ? Boolean(formData.isEmergency) : false,
+                isEmergency: formData.type.toLowerCase().includes('emergency'),
                 employeeId: targetEmployeeId,
                 employeeName: emp.name
             };
@@ -399,7 +396,7 @@ const Leaves = () => {
                                                             }`}>
                                                             {displayType}
                                                         </span>
-                                                        {emergency && (
+                                                        {emergency && !displayType.toLowerCase().includes('emergency') && (
                                                             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[10px] font-black uppercase tracking-widest bg-rose-500 text-white shadow-sm shadow-rose-500/20">
                                                                 <AlertTriangle className="w-3 h-3" />
                                                                 Emergency
@@ -483,7 +480,7 @@ const Leaves = () => {
                                                     <div className="text-brand-text font-black text-sm truncate">{leave.employeeName || leave.name || 'Unknown'}</div>
                                                     <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
                                                         <span className="text-brand-muted text-[10px] font-bold uppercase tracking-widest">{displayType}</span>
-                                                        {emergency && (
+                                                        {emergency && !displayType.toLowerCase().includes('emergency') && (
                                                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-widest bg-rose-500 text-white">
                                                                 <AlertTriangle className="w-2.5 h-2.5" />
                                                                 Emergency
@@ -646,51 +643,22 @@ const Leaves = () => {
                                             value={formData.type}
                                             onChange={(e) => {
                                                 const nextType = e.target.value;
-                                                const supportsEmergency = nextType.toLowerCase().includes('sick') || nextType.toLowerCase().includes('casual');
                                                 setFormData({
                                                     ...formData,
                                                     type: nextType,
-                                                    isEmergency: supportsEmergency ? formData.isEmergency : false
+                                                    isEmergency: nextType.toLowerCase().includes('emergency')
                                                 });
                                             }}
                                             required
                                         >
                                             <option value="Sick Leave" className="bg-brand-surface text-brand-text">Sick Leave</option>
                                             <option value="Casual Leave" className="bg-brand-surface text-brand-text">Casual Leave</option>
+                                            <option value="Emergency Leave" className="bg-brand-surface text-brand-text">Emergency Leave</option>
                                             <option value="Vacation" className="bg-brand-surface text-brand-text">Vacation</option>
                                         </select>
                                     </div>
                                 </div>
                             </div>
-
-                            {(formData.type === 'Sick Leave' || formData.type === 'Casual Leave') && (
-                                <div className="rounded-2xl border border-rose-500/20 bg-rose-500/5 p-4 transition-all">
-                                    <label className="flex items-start gap-3 cursor-pointer">
-                                        <input
-                                            type="checkbox"
-                                            checked={formData.isEmergency}
-                                            onChange={(e) => setFormData({ ...formData, isEmergency: e.target.checked })}
-                                            className="mt-1 h-4 w-4 rounded border-rose-500/40 text-rose-600 focus:ring-rose-500/30 cursor-pointer accent-rose-600"
-                                        />
-                                        <div className="flex-1">
-                                            <div className="flex items-center justify-between gap-2 flex-wrap">
-                                                <span className="text-xs font-black uppercase tracking-wider text-brand-text flex items-center gap-1.5">
-                                                    <AlertTriangle className="w-4 h-4 text-rose-500" />
-                                                    Mark as Emergency
-                                                </span>
-                                                {formData.isEmergency && (
-                                                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-widest bg-rose-500 text-white">
-                                                        Emergency
-                                                    </span>
-                                                )}
-                                            </div>
-                                            <p className="text-[11px] text-brand-muted mt-1">
-                                                Adds an <strong>Emergency</strong> classification while keeping your leave type as <strong>{formData.type}</strong>.
-                                            </p>
-                                        </div>
-                                    </label>
-                                </div>
-                            )}
 
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                                 <div>
@@ -760,7 +728,7 @@ const Leaves = () => {
                             <div>
                                 <div className="flex items-center gap-2 flex-wrap">
                                     <h2 className="text-xl font-black text-brand-text tracking-tight uppercase">Leave Request Details</h2>
-                                    {isEmergencyLeave(selectedLeave) && (
+                                    {isEmergencyLeave(selectedLeave) && !formatLeaveTypeLabel(selectedLeave.type).toLowerCase().includes('emergency') && (
                                         <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-widest bg-rose-500 text-white">
                                             <AlertTriangle className="w-3 h-3" />
                                             Emergency

@@ -430,13 +430,19 @@ app.get('/api/employees', async (req, res) => {
 app.get('/api/employees/:id', async (req, res) => {
     try {
         const user = (req as any).user;
-        const employee = await Employee.findOne({ employeeId: req.params.id });
+        let decodedId = req.params.id;
+        try {
+            decodedId = decodeURIComponent(req.params.id);
+        } catch {
+            // Keep raw param if already decoded or malformed
+        }
+        const employee = await Employee.findOne({ employeeId: decodedId });
         if (!employee) {
             return res.status(404).json({ success: false, message: 'Employee not found' });
         }
         
         // Authorization check: admin, subadmin, hr, or matching employee user
-        if (user.role !== 'admin' && user.role !== 'subadmin' && user.role !== 'hr' && user.id !== req.params.id) {
+        if (user.role !== 'admin' && user.role !== 'subadmin' && user.role !== 'hr' && user.id !== decodedId) {
             return res.status(403).json({ success: false, message: 'Access denied' });
         }
         
@@ -1390,10 +1396,7 @@ app.post('/api/leaves', async (req, res) => {
 
         const rawType = String(req.body.type || '').trim();
         const lowerType = rawType.toLowerCase();
-        const supportsEmergency = lowerType.includes('sick') || lowerType.includes('casual');
-        const isEmergency = supportsEmergency
-            ? Boolean(req.body.isEmergency)
-            : lowerType.includes('emergency');
+        const isEmergency = lowerType.includes('emergency') || Boolean(req.body.isEmergency);
 
         const newLeave = new Leave({
             status: 'Pending',

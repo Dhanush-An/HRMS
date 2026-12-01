@@ -1,8 +1,16 @@
 import { useState, useEffect } from 'react';
 import api from '../../api';
-import { ChevronLeft, ChevronRight, Clock, CheckCircle, XCircle, Sparkles, Inbox, Download } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Clock, CheckCircle, XCircle, Sparkles, Inbox, Download, Calendar, FileCheck } from 'lucide-react';
 import { cn } from '../../utils/cn';
 import { generateAttendancePDF } from '../../utils/generateAttendancePDF';
+import {
+    findApprovedLeaveForDate,
+    findApprovedPermissionsForDate,
+    getApprovedLeaveDatesInMonth,
+    getApprovedPermissionsInMonth,
+    matchesEmployeeRecord,
+    normalizeDateStr
+} from '../../utils/attendanceUtils';
 
 interface AttendanceRecord {
     id: string;
@@ -53,8 +61,10 @@ const calculateWorkingHours = (checkIn?: string, checkOut?: string, dbWorkHours?
 const EmployeeAttendance = () => {
     const [currentDate, setCurrentDate] = useState(new Date());
     const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
+    const [leaves, setLeaves] = useState<any[]>([]);
+    const [permissions, setPermissions] = useState<any[]>([]);
     const [loading, setLoading] = useState(false);
-    const [selectedDayStats, setSelectedDayStats] = useState<AttendanceRecord | null>(null);
+    const [selectedDayStats, setSelectedDayStats] = useState<any | null>(null);
     const [employeeInfo, setEmployeeInfo] = useState<any>(null);
 
     // Get number of days in month
@@ -71,6 +81,16 @@ const EmployeeAttendance = () => {
         fetchAttendance();
     }, [currentDate]);
 
+    const getMatchTarget = (userObj: any, empObj: any) => ({
+        ...(empObj || {}),
+        id: empObj?.id || userObj?.id,
+        employeeId: empObj?.employeeId || userObj?.id,
+        _id: empObj?._id || userObj?._id,
+        email: empObj?.email || userObj?.email,
+        username: empObj?.username || userObj?.username,
+        name: empObj?.name || userObj?.name,
+    });
+
     const fetchAttendance = async () => {
         setLoading(true);
         const userStr = localStorage.getItem('user');
@@ -79,22 +99,51 @@ const EmployeeAttendance = () => {
         if (!user) return; // Should handle redirect if no user
 
         try {
-            const [attRes, empRes] = await Promise.all([
-                api.get(`/api/attendance?employeeId=${user.id}`),
-                employeeInfo ? Promise.resolve(null) : api.get(`/api/employees/${user.id}`)
+            const encodedId = encodeURIComponent(user.id || '');
+            const [attRes, empRes, leavesRes, permsRes] = await Promise.all([
+                api.get(`/api/attendance?employeeId=${encodedId}`),
+                employeeInfo ? Promise.resolve(null) : api.get(`/api/employees/${encodedId}`),
+                api.get(`/api/leaves?employeeId=${encodedId}`),
+                api.get('/api/permissions/my')
             ]);
 
-            const data = await attRes.json();
-            // Filter client-side if API doesn't support filtering
-            const userAttendance = Array.isArray(data) ? data.filter((r: any) => (r.employeeId === user.id || r.employeeName === user.name)) : [];
-            setAttendance(userAttendance);
-
+            let latestEmpInfo = employeeInfo;
             if (empRes) {
-                const empData = await empRes.json();
-                if (empData) {
-                    setEmployeeInfo(empData);
+                if (empRes.ok) {
+                    const empData = await empRes.json();
+                    if (empData && (empData.employeeId || empData.name)) {
+                        latestEmpInfo = empData;
+                        setEmployeeInfo(empData);
+                    }
+                } else {
+                    const fallbackEmp = {
+                        id: user.id,
+                        employeeId: user.id,
+                        name: user.name,
+                        role: user.role,
+                        email: user.email
+                    };
+                    latestEmpInfo = fallbackEmp;
+                    setEmployeeInfo(fallbackEmp);
                 }
             }
+
+            const matchTarget = getMatchTarget(user, latestEmpInfo);
+
+            const data = attRes.ok ? await attRes.json() : [];
+            const userAttendance = Array.isArray(data)
+                ? data.filter((r: any) => matchesEmployeeRecord(r, matchTarget))
+                : [];
+            setAttendance(userAttendance);
+
+            const leavesData = leavesRes.ok ? await leavesRes.json() : [];
+            const userLeaves = Array.isArray(leavesData)
+                ? leavesData.filter((l: any) => matchesEmployeeRecord(l, matchTarget))
+                : [];
+            setLeaves(userLeaves);
+
+            const permsData = permsRes.ok ? await permsRes.json() : [];
+            setPermissions(Array.isArray(permsData) ? permsData : []);
         } catch (error) {
             console.error("Error fetching attendance:", error);
         } finally {
@@ -103,8 +152,11 @@ const EmployeeAttendance = () => {
     };
 
     const handleDownloadLedger = () => {
-        if (!employeeInfo) return;
-        generateAttendancePDF(employeeInfo, currentDate, attendance);
+        const userStr = localStorage.getItem('user');
+        const user = userStr ? JSON.parse(userStr) : null;
+        const empTarget = employeeInfo || (user ? { name: user.name, employeeId: user.id, role: user.role } : null);
+        if (!empTarget) return;
+        generateAttendancePDF(empTarget, currentDate, attendance, leaves, permissions);
     };
 
     const handlePrevMonth = () => {
@@ -119,9 +171,14 @@ const EmployeeAttendance = () => {
 
     const getDayStatus = (day: number) => {
         const dateStr = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-        const record = attendance.find(r => r.date === dateStr);
+        const userStr = localStorage.getItem('user');
+        const user = userStr ? JSON.parse(userStr) : null;
+        const matchTarget = getMatchTarget(user, employeeInfo);
+        const record = attendance.find(r => normalizeDateStr(r.date) === dateStr);
+        const approvedLeave = findApprovedLeaveForDate(dateStr, leaves, matchTarget);
+        const dayPermissions = findApprovedPermissionsForDate(dateStr, permissions, matchTarget);
 
-        if (!record) {
+        if (!record || (record.status === 'Absent' && approvedLeave)) {
             const date = new Date(currentDate.getFullYear(), currentDate.getMonth(), day);
             const today = new Date();
             today.setHours(0, 0, 0, 0);
@@ -134,7 +191,21 @@ const EmployeeAttendance = () => {
                     employeeId: '',
                     date: dateStr,
                     status: 'Sunday' as any,
-                    isWeeklyOff: true
+                    isWeeklyOff: true,
+                    permissions: dayPermissions
+                } as any;
+            }
+
+            if (approvedLeave) {
+                return {
+                    id: `leave-${dateStr}`,
+                    employeeId: matchTarget.employeeId || '',
+                    date: dateStr,
+                    status: 'Leave' as const,
+                    leaveType: approvedLeave.type,
+                    isApprovedLeave: true,
+                    isSynthetic: true,
+                    permissions: dayPermissions
                 } as any;
             }
 
@@ -145,11 +216,23 @@ const EmployeeAttendance = () => {
                     employeeId: '',
                     date: dateStr,
                     status: 'Absent' as const,
-                    isSynthetic: true
+                    isSynthetic: true,
+                    permissions: dayPermissions
+                } as any;
+            }
+
+            if (dayPermissions.length > 0) {
+                return {
+                    id: `perm-${dateStr}`,
+                    employeeId: matchTarget.employeeId || '',
+                    date: dateStr,
+                    status: 'Permission' as any,
+                    isPermissionOnly: true,
+                    permissions: dayPermissions
                 } as any;
             }
         }
-        return record;
+        return record ? { ...record, permissions: dayPermissions } as any : record;
     };
 
     const handleDayClick = (record: AttendanceRecord | undefined) => {
@@ -183,7 +266,9 @@ const EmployeeAttendance = () => {
             if (record) {
                 if (record.status === 'Present') {
                     statusStyles = "bg-status-approved/10 border-status-approved/20 hover:bg-status-approved/20";
-                } else if (record.status === 'Absent' || record.status === 'Leave' || record.status === 'Sunday') {
+                } else if (record.status === 'Leave') {
+                    statusStyles = "bg-amber-500/10 border-amber-500/20 hover:bg-amber-500/20";
+                } else if (record.status === 'Absent' || record.status === 'Sunday') {
                     const isSunday = (record as any).isWeeklyOff || record.status === 'Sunday';
                     const isSyntheticAbsent = (record as any).isSynthetic;
                     statusStyles = (isSunday)
@@ -195,6 +280,8 @@ const EmployeeAttendance = () => {
                     statusStyles = "bg-status-pending/10 border-status-pending/20 hover:bg-status-pending/20";
                 } else if (record.status === 'Late') {
                     statusStyles = "bg-brand-primary/10 border-brand-primary/20 hover:bg-brand-primary/20";
+                } else if ((record as any).isPermissionOnly) {
+                    statusStyles = "bg-indigo-500/10 border-indigo-500/20 hover:bg-indigo-500/20";
                 }
             } else {
                 statusStyles = "bg-brand-surface border-brand-border hover:bg-brand-bg";
@@ -218,16 +305,22 @@ const EmployeeAttendance = () => {
                             isToday ? "bg-brand-primary text-white" : "text-brand-muted group-hover:text-brand-text"
                         )}>{day}</span>
                         {record && (
-                            <div className="bg-brand-surface/50 p-0.5 md:p-1 rounded-lg">
-                                {record.status === 'Present' && <CheckCircle className="w-2.5 h-2.5 md:w-3.5 md:h-3.5 text-status-approved" />}
-                                {(record.status === 'Leave' || record.status === 'Sunday') && (
-                                    (record as any).isWeeklyOff || record.status === 'Sunday'
-                                        ? <Clock className="w-2.5 h-2.5 md:w-3.5 md:h-3.5 text-brand-primary opacity-60" />
-                                        : <XCircle className="w-2.5 h-2.5 md:w-3.5 md:h-3.5 text-status-status-rejected" />
+                            <div className="flex items-center gap-1">
+                                {Array.isArray((record as any).permissions) && (record as any).permissions.length > 0 && (
+                                    <div className="bg-indigo-500/15 p-0.5 md:p-1 rounded-lg" title="Approved Permission">
+                                        <FileCheck className="w-2.5 h-2.5 md:w-3 md:h-3 text-indigo-500" />
+                                    </div>
                                 )}
-                                {record.status === 'Absent' && <XCircle className="w-2.5 h-2.5 md:w-3.5 md:h-3.5 text-status-rejected" />}
-                                {record.status === 'Late' && <Clock className="w-2.5 h-2.5 md:w-3.5 md:h-3.5 text-brand-primary" />}
-                                {record.status === 'Half Day' && <Clock className="w-2.5 h-2.5 md:w-3.5 md:h-3.5 text-status-pending" />}
+                                <div className="bg-brand-surface/50 p-0.5 md:p-1 rounded-lg">
+                                    {record.status === 'Present' && <CheckCircle className="w-2.5 h-2.5 md:w-3.5 md:h-3.5 text-status-approved" />}
+                                    {record.status === 'Leave' && <Calendar className="w-2.5 h-2.5 md:w-3.5 md:h-3.5 text-amber-500" />}
+                                    {record.status === 'Sunday' && (
+                                        <Clock className="w-2.5 h-2.5 md:w-3.5 md:h-3.5 text-brand-primary opacity-60" />
+                                    )}
+                                    {record.status === 'Absent' && <XCircle className="w-2.5 h-2.5 md:w-3.5 md:h-3.5 text-status-rejected" />}
+                                    {record.status === 'Late' && <Clock className="w-2.5 h-2.5 md:w-3.5 md:h-3.5 text-brand-primary" />}
+                                    {record.status === 'Half Day' && <Clock className="w-2.5 h-2.5 md:w-3.5 md:h-3.5 text-status-pending" />}
+                                </div>
                             </div>
                         )}
                     </div>
@@ -238,7 +331,7 @@ const EmployeeAttendance = () => {
                         </div>
                     )}
 
-                    {record && !record.isWeeklyOff && !record.isSynthetic && (
+                    {record && !(record as any).isWeeklyOff && !(record as any).isSynthetic && !(record as any).isPermissionOnly && (
                         <div className="mt-auto absolute bottom-1 md:bottom-2 left-1 md:left-2 right-1 md:right-2 space-y-0 md:space-y-1">
                             {record.shiftType && (
                                 <span className={cn(
@@ -265,7 +358,15 @@ const EmployeeAttendance = () => {
                         </div>
                     )}
 
-                    {record && record.isSynthetic && (
+                    {record && (record as any).isApprovedLeave && (
+                        <div className="mt-auto absolute bottom-1 md:bottom-2 left-1 md:left-2 right-1 md:right-2">
+                            <div className="text-center py-1 bg-amber-500/15 rounded-lg border border-amber-500/20">
+                                <span className="text-[7px] md:text-[9px] font-black uppercase tracking-tighter text-amber-600">Leave</span>
+                            </div>
+                        </div>
+                    )}
+
+                    {record && (record as any).isSynthetic && !(record as any).isApprovedLeave && (
                         <div className="mt-auto absolute bottom-1 md:bottom-2 left-1 md:left-2 right-1 md:right-2">
                              <div className="text-center py-1 bg-status-rejected/10 rounded-lg border border-status-rejected/10">
                                 <span className="text-[7px] md:text-[9px] font-black uppercase tracking-tighter text-status-rejected opacity-80">Absent</span>
@@ -350,62 +451,94 @@ const EmployeeAttendance = () => {
 
                             {(() => {
                                 const yearMonth = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}`;
-                                const monthlyAttendance = Array.isArray(attendance) ? attendance.filter(r => r.date.startsWith(yearMonth)) : [];
-                                
+                                const monthlyAttendance = Array.isArray(attendance)
+                                    ? attendance.filter(r => normalizeDateStr(r.date).startsWith(yearMonth))
+                                    : [];
+                                const userStr = localStorage.getItem('user');
+                                const user = userStr ? JSON.parse(userStr) : null;
+                                const matchTarget = getMatchTarget(user, employeeInfo);
+                                const presentCount = monthlyAttendance.filter(r => r.status === 'Present').length;
+                                const leaveCount = getApprovedLeaveDatesInMonth(leaves, yearMonth, matchTarget, monthlyAttendance).size;
+                                const halfDayCount = monthlyAttendance.filter(r => r.status === 'Half Day').length;
+                                const lateCount = monthlyAttendance.filter(r => r.status === 'Late').length;
+                                const permissionCount = getApprovedPermissionsInMonth(permissions, yearMonth, matchTarget).length;
+                                const daysInMonth = getDaysInMonth(currentDate);
+                                let sundays = 0;
+                                for (let i = 1; i <= daysInMonth; i++) {
+                                    if (new Date(currentDate.getFullYear(), currentDate.getMonth(), i).getDay() === 0) sundays++;
+                                }
+
                                 return (
-                                    <div className="space-y-4">
+                                    <div className="space-y-3">
                                         <div className="flex justify-between items-center p-3 md:p-4 bg-status-approved/5 rounded-xl border border-status-approved/10">
                                             <div className="flex items-center gap-2 md:gap-3">
                                                 <div className="p-1.5 md:p-2 bg-status-approved/10 rounded-lg">
-                                                    <CheckCircle className="w-3.5 h-3.5 md:w-4 h-4 text-status-approved" />
+                                                    <CheckCircle className="w-3.5 h-3.5 md:w-4 md:h-4 text-status-approved" />
                                                 </div>
                                                 <span className="text-[10px] md:text-xs font-bold text-brand-text">Present</span>
                                             </div>
                                             <span className="text-xl md:text-2xl font-black text-status-approved">
-                                                {monthlyAttendance.filter(r => r.status === 'Present').length}
+                                                {presentCount}
                                             </span>
                                         </div>
 
-                                        <div className="flex justify-between items-center p-4 bg-status-rejected/5 rounded-xl border border-status-rejected/10">
-                                            <div className="flex items-center gap-3">
-                                                <div className="p-2 bg-status-rejected/10 rounded-lg">
-                                                    <XCircle className="w-4 h-4 text-status-rejected" />
+                                        <div className="flex justify-between items-center p-3 md:p-4 bg-amber-500/5 rounded-xl border border-amber-500/15">
+                                            <div className="flex items-center gap-2 md:gap-3">
+                                                <div className="p-1.5 md:p-2 bg-amber-500/10 rounded-lg">
+                                                    <Calendar className="w-3.5 h-3.5 md:w-4 md:h-4 text-amber-500" />
                                                 </div>
-                                                <span className="text-xs font-bold text-brand-text">Leaves</span>
+                                                <span className="text-[10px] md:text-xs font-bold text-brand-text">Leaves</span>
                                             </div>
-                                            <span className="text-2xl font-black text-status-rejected">
-                                                {monthlyAttendance.filter(r => r.status === 'Absent' || r.status === 'Leave').length}
+                                            <span className="text-xl md:text-2xl font-black text-amber-500">
+                                                {leaveCount}
                                             </span>
                                         </div>
 
-                                        <div className="flex justify-between items-center p-4 bg-status-pending/5 rounded-xl border border-status-pending/10">
-                                            <div className="flex items-center gap-3">
-                                                <div className="p-2 bg-status-pending/10 rounded-lg">
-                                                    <Clock className="w-4 h-4 text-status-pending" />
+                                        <div className="flex justify-between items-center p-3 md:p-4 bg-status-info/5 rounded-xl border border-status-info/15">
+                                            <div className="flex items-center gap-2 md:gap-3">
+                                                <div className="p-1.5 md:p-2 bg-status-info/10 rounded-lg">
+                                                    <Clock className="w-3.5 h-3.5 md:w-4 md:h-4 text-status-info" />
                                                 </div>
-                                                <span className="text-xs font-bold text-brand-text">Late/Half</span>
+                                                <span className="text-[10px] md:text-xs font-bold text-brand-text">Half Day</span>
                                             </div>
-                                            <span className="text-2xl font-black text-status-pending">
-                                                {monthlyAttendance.filter(r => r.status === 'Late' || r.status === 'Half Day').length}
+                                            <span className="text-xl md:text-2xl font-black text-status-info">
+                                                {halfDayCount}
                                             </span>
                                         </div>
 
-                                        <div className="flex justify-between items-center p-4 bg-brand-primary/5 rounded-xl border border-brand-primary/10">
-                                            <div className="flex items-center gap-3">
-                                                <div className="p-2 bg-brand-primary/10 rounded-lg">
-                                                    <Clock className="w-4 h-4 text-brand-primary" />
+                                        <div className="flex justify-between items-center p-3 md:p-4 bg-status-pending/5 rounded-xl border border-status-pending/10">
+                                            <div className="flex items-center gap-2 md:gap-3">
+                                                <div className="p-1.5 md:p-2 bg-status-pending/10 rounded-lg">
+                                                    <Clock className="w-3.5 h-3.5 md:w-4 md:h-4 text-status-pending" />
                                                 </div>
-                                                <span className="text-xs font-bold text-brand-text">Weekly Off</span>
+                                                <span className="text-[10px] md:text-xs font-bold text-brand-text">Late</span>
                                             </div>
-                                            <span className="text-2xl font-black text-brand-primary">
-                                                {(() => {
-                                                    const daysInMonth = getDaysInMonth(currentDate);
-                                                    let sundays = 0;
-                                                    for (let i = 1; i <= daysInMonth; i++) {
-                                                        if (new Date(currentDate.getFullYear(), currentDate.getMonth(), i).getDay() === 0) sundays++;
-                                                    }
-                                                    return sundays;
-                                                })()}
+                                            <span className="text-xl md:text-2xl font-black text-status-pending">
+                                                {lateCount}
+                                            </span>
+                                        </div>
+
+                                        <div className="flex justify-between items-center p-3 md:p-4 bg-indigo-500/5 rounded-xl border border-indigo-500/15">
+                                            <div className="flex items-center gap-2 md:gap-3">
+                                                <div className="p-1.5 md:p-2 bg-indigo-500/10 rounded-lg">
+                                                    <FileCheck className="w-3.5 h-3.5 md:w-4 md:h-4 text-indigo-500" />
+                                                </div>
+                                                <span className="text-[10px] md:text-xs font-bold text-brand-text">Permissions</span>
+                                            </div>
+                                            <span className="text-xl md:text-2xl font-black text-indigo-500">
+                                                {permissionCount}
+                                            </span>
+                                        </div>
+
+                                        <div className="flex justify-between items-center p-3 md:p-4 bg-brand-primary/5 rounded-xl border border-brand-primary/10">
+                                            <div className="flex items-center gap-2 md:gap-3">
+                                                <div className="p-1.5 md:p-2 bg-brand-primary/10 rounded-lg">
+                                                    <Clock className="w-3.5 h-3.5 md:w-4 md:h-4 text-brand-primary" />
+                                                </div>
+                                                <span className="text-[10px] md:text-xs font-bold text-brand-text">Weekly Off</span>
+                                            </div>
+                                            <span className="text-xl md:text-2xl font-black text-brand-primary">
+                                                {sundays}
                                             </span>
                                         </div>
                                     </div>
@@ -435,10 +568,27 @@ const EmployeeAttendance = () => {
                                             "text-[10px] font-black uppercase tracking-widest",
                                             selectedDayStats.status === 'Present' ? "text-status-approved" :
                                                 selectedDayStats.status === 'Absent' ? "text-status-rejected" :
-                                                    (selectedDayStats as any).isWeeklyOff || selectedDayStats.status === 'Sunday' ? "text-brand-primary" :
-                                                        "text-status-pending"
-                                        )}>{selectedDayStats.status === 'Sunday' ? 'Sunday' : (selectedDayStats as any).isWeeklyOff ? 'Weekly Off' : selectedDayStats.status}</span>
+                                                    selectedDayStats.status === 'Leave' ? "text-amber-500" :
+                                                        selectedDayStats.status === 'Permission' ? "text-indigo-500" :
+                                                            (selectedDayStats as any).isWeeklyOff || selectedDayStats.status === 'Sunday' ? "text-brand-primary" :
+                                                                "text-status-pending"
+                                        )}>
+                                            {selectedDayStats.status === 'Sunday' ? 'Sunday' : (selectedDayStats as any).isWeeklyOff ? 'Weekly Off' : selectedDayStats.status}
+                                            {selectedDayStats.leaveType ? ` (${selectedDayStats.leaveType})` : ''}
+                                        </span>
                                     </div>
+
+                                    {Array.isArray(selectedDayStats.permissions) && selectedDayStats.permissions.length > 0 && (
+                                        <div className="bg-indigo-500/5 p-3 rounded-xl border border-indigo-500/20 space-y-1">
+                                            <span className="text-[9px] font-black text-indigo-500 uppercase tracking-widest block">Approved Permission</span>
+                                            {selectedDayStats.permissions.map((p: any, idx: number) => (
+                                                <div key={p._id || p.id || idx} className="text-xs font-bold text-brand-text flex items-center justify-between gap-2">
+                                                    <span>{p.startTime} - {p.endTime}</span>
+                                                    <span className="text-[10px] font-medium text-brand-muted truncate">{p.reason}</span>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    )}
 
                                     <div className="grid grid-cols-2 gap-3">
                                         <div className="bg-brand-bg p-3 rounded-xl border border-brand-border text-center">

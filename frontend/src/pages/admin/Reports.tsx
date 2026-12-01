@@ -9,11 +9,13 @@ import {
     FileText,
     BarChart2,
     AlertTriangle,
-    Loader2
+    Loader2,
+    X
 } from 'lucide-react';
 import { cn } from '../../utils/cn';
 import { isEmergencyLeave } from '../../utils/sortLeaves';
 import { generateMonthlyReportPDF, type MonthlyEmployeeReportRow } from '../../utils/generateMonthlyReportPDF';
+import { generateDailyReportPDF, filterTasksByDateRange, type DailyReportRow } from '../../utils/generateDailyReportPDF';
 
 interface Task {
     id: string;
@@ -109,6 +111,15 @@ const Reports = () => {
     const [selectedDate, setSelectedDate] = useState('');
     const [selectedEmployee, setSelectedEmployee] = useState('');
     const [searchQuery, setSearchQuery] = useState('');
+
+    // Daily Date-Range PDF Download Modal
+    const [showDailyPdfModal, setShowDailyPdfModal] = useState(false);
+    const [dailyPdfFromDate, setDailyPdfFromDate] = useState(() => new Date().toISOString().split('T')[0]);
+    const [dailyPdfToDate, setDailyPdfToDate] = useState(() => new Date().toISOString().split('T')[0]);
+    const [dailyPdfEmployee, setDailyPdfEmployee] = useState('');
+    const [dailyPdfTasks, setDailyPdfTasks] = useState<any[]>([]);
+    const [dailyPdfLoading, setDailyPdfLoading] = useState(false);
+    const [isGeneratingDailyPDF, setIsGeneratingDailyPDF] = useState(false);
 
     // Form
     const [formData, setFormData] = useState({
@@ -451,7 +462,97 @@ const Reports = () => {
         document.body.removeChild(link);
     };
 
-    const getEmployeeName = (id: string) => employees.find(e => e.id === id)?.name || 'Unknown';
+    const getEmployeeName = (id: string) => {
+        const matched = employees.find(e => e.id === id || e.employeeId === id || e._id === id);
+        return matched?.name || 'Unknown';
+    };
+
+    const handleOpenDailyPdfModal = async () => {
+        const todayStr = new Date().toISOString().split('T')[0];
+        const defaultFrom = selectedDate || `${todayStr.slice(0, 8)}01`;
+        const defaultTo = selectedDate || todayStr;
+        setDailyPdfFromDate(defaultFrom);
+        setDailyPdfToDate(defaultTo);
+        setDailyPdfEmployee(selectedEmployee || '');
+        setShowDailyPdfModal(true);
+        setDailyPdfLoading(true);
+        try {
+            const res = await api.get('/api/tasks');
+            const data = res.ok ? await res.json() : [];
+            setDailyPdfTasks(Array.isArray(data) ? data : []);
+        } catch (error) {
+            console.error('Error loading tasks for PDF report:', error);
+            setDailyPdfTasks(Array.isArray(tasks) ? tasks : []);
+        } finally {
+            setDailyPdfLoading(false);
+        }
+    };
+
+    const applyDailyPdfPreset = (preset: 'today' | 'last7' | 'month') => {
+        const now = new Date();
+        const todayStr = now.toISOString().split('T')[0];
+        if (preset === 'today') {
+            setDailyPdfFromDate(todayStr);
+            setDailyPdfToDate(todayStr);
+        } else if (preset === 'last7') {
+            const prev = new Date(now);
+            prev.setDate(now.getDate() - 6);
+            setDailyPdfFromDate(prev.toISOString().split('T')[0]);
+            setDailyPdfToDate(todayStr);
+        } else {
+            setDailyPdfFromDate(`${todayStr.slice(0, 8)}01`);
+            setDailyPdfToDate(todayStr);
+        }
+    };
+
+    const dailyPdfFilteredTasks = useMemo(() => {
+        if (!dailyPdfFromDate || !dailyPdfToDate || dailyPdfFromDate > dailyPdfToDate) return [];
+        const selectedEmpObj = dailyPdfEmployee
+            ? employees.find(e => e.id === dailyPdfEmployee || e.employeeId === dailyPdfEmployee || e._id === dailyPdfEmployee)
+            : null;
+        const empFiltered = dailyPdfTasks.filter((t: any) => {
+            if (!dailyPdfEmployee) return true;
+            if (selectedEmpObj) return matchesEmployeeRecord(t, selectedEmpObj);
+            return String(t.employeeId || '') === dailyPdfEmployee;
+        });
+        return filterTasksByDateRange(empFiltered, dailyPdfFromDate, dailyPdfToDate);
+    }, [dailyPdfTasks, dailyPdfFromDate, dailyPdfToDate, dailyPdfEmployee, employees]);
+
+    const handleDownloadDailyRangePDF = async () => {
+        if (!dailyPdfFromDate || !dailyPdfToDate || dailyPdfFromDate > dailyPdfToDate || dailyPdfFilteredTasks.length === 0) {
+            return;
+        }
+        setIsGeneratingDailyPDF(true);
+        try {
+            const selectedEmpObj = dailyPdfEmployee
+                ? employees.find(e => e.id === dailyPdfEmployee || e.employeeId === dailyPdfEmployee || e._id === dailyPdfEmployee)
+                : null;
+            const rows: DailyReportRow[] = dailyPdfFilteredTasks.map((t: any) => ({
+                date: String(t.date || '').slice(0, 10),
+                employeeName: getEmployeeName(t.employeeId),
+                employeeId: t.employeeId || '',
+                projectName: t.projectName || '-',
+                type: t.type || 'Task',
+                description: t.description || '-',
+                priority: t.priority || 'Medium',
+                status: t.status || 'Pending'
+            }));
+
+            await generateDailyReportPDF({
+                title: 'Daily Task & Work Report',
+                fromDate: dailyPdfFromDate,
+                toDate: dailyPdfToDate,
+                employeeScope: selectedEmpObj ? selectedEmpObj.name : 'All Employees',
+                rows
+            });
+            setShowDailyPdfModal(false);
+        } catch (err) {
+            console.error('Failed to generate daily report PDF:', err);
+            alert('Failed to generate daily report PDF.');
+        } finally {
+            setIsGeneratingDailyPDF(false);
+        }
+    };
 
     return (
         <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
@@ -499,7 +600,15 @@ const Reports = () => {
                     </div>
 
                     {activeSection === 'daily' ? (
-                        <div className="flex gap-3">
+                        <div className="flex flex-wrap gap-3">
+                            <button
+                                type="button"
+                                onClick={handleOpenDailyPdfModal}
+                                className="bg-brand-surface text-brand-text px-5 py-2.5 rounded-xl font-black flex items-center gap-2 transition-all hover:border-brand-primary hover:text-brand-primary border border-brand-border shadow-sm text-xs uppercase tracking-widest active:scale-95"
+                            >
+                                <Calendar className="w-4 h-4 text-brand-primary" />
+                                Download Report
+                            </button>
                             <button
                                 onClick={handleExport}
                                 className="bg-brand-bg text-brand-muted px-5 py-2.5 rounded-xl font-black flex items-center gap-2 transition-all hover:bg-brand-surface hover:text-brand-text border border-brand-border shadow-sm text-xs uppercase tracking-widest active:scale-95"
@@ -924,6 +1033,133 @@ const Reports = () => {
                                 </div>
                             ))
                         )}
+                    </div>
+                </div>
+            )}
+
+            {/* Daily Report Date-Range Download Modal */}
+            {showDailyPdfModal && (
+                <div
+                    className="fixed inset-0 bg-brand-bg/80 backdrop-blur-md flex items-center justify-center z-50 p-4"
+                    onClick={() => setShowDailyPdfModal(false)}
+                >
+                    <div
+                        className="bg-brand-surface border border-brand-border rounded-[2rem] w-full max-w-lg p-6 md:p-8 shadow-2xl relative"
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                        <div className="flex justify-between items-center mb-6 pb-4 border-b border-brand-border">
+                            <div>
+                                <h2 className="text-xl font-black text-brand-text tracking-tight uppercase">Download Daily Report</h2>
+                                <p className="text-brand-muted text-[10px] font-bold uppercase tracking-widest mt-1">
+                                    Select a calendar date range to export PDF
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setShowDailyPdfModal(false)}
+                                className="p-2 hover:bg-brand-bg rounded-xl text-brand-muted hover:text-brand-text transition-colors"
+                            >
+                                <X className="w-5 h-5" />
+                            </button>
+                        </div>
+
+                        <div className="space-y-5">
+                            <div className="flex flex-wrap gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => applyDailyPdfPreset('today')}
+                                    className="px-3 py-1.5 rounded-lg bg-brand-bg border border-brand-border text-[10px] font-black uppercase tracking-widest text-brand-muted hover:text-brand-primary hover:border-brand-primary/40 transition-colors"
+                                >
+                                    Today
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => applyDailyPdfPreset('last7')}
+                                    className="px-3 py-1.5 rounded-lg bg-brand-bg border border-brand-border text-[10px] font-black uppercase tracking-widest text-brand-muted hover:text-brand-primary hover:border-brand-primary/40 transition-colors"
+                                >
+                                    Last 7 Days
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => applyDailyPdfPreset('month')}
+                                    className="px-3 py-1.5 rounded-lg bg-brand-bg border border-brand-border text-[10px] font-black uppercase tracking-widest text-brand-muted hover:text-brand-primary hover:border-brand-primary/40 transition-colors"
+                                >
+                                    This Month
+                                </button>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                <div>
+                                    <label className="block text-[10px] font-black text-brand-muted uppercase tracking-widest mb-2 pl-1">From Date</label>
+                                    <input
+                                        type="date"
+                                        value={dailyPdfFromDate}
+                                        onChange={(e) => setDailyPdfFromDate(e.target.value)}
+                                        className="w-full bg-brand-bg border border-brand-border rounded-xl p-3 text-brand-text font-bold text-xs focus:ring-2 focus:ring-brand-primary/30 focus:border-brand-primary outline-none"
+                                    />
+                                </div>
+                                <div>
+                                    <label className="block text-[10px] font-black text-brand-muted uppercase tracking-widest mb-2 pl-1">To Date</label>
+                                    <input
+                                        type="date"
+                                        value={dailyPdfToDate}
+                                        min={dailyPdfFromDate}
+                                        onChange={(e) => setDailyPdfToDate(e.target.value)}
+                                        className="w-full bg-brand-bg border border-brand-border rounded-xl p-3 text-brand-text font-bold text-xs focus:ring-2 focus:ring-brand-primary/30 focus:border-brand-primary outline-none"
+                                    />
+                                </div>
+                            </div>
+
+                            <div>
+                                <label className="block text-[10px] font-black text-brand-muted uppercase tracking-widest mb-2 pl-1">Employee Filter</label>
+                                <select
+                                    value={dailyPdfEmployee}
+                                    onChange={(e) => setDailyPdfEmployee(e.target.value)}
+                                    className="w-full bg-brand-bg border border-brand-border rounded-xl p-3 text-brand-text font-bold text-xs focus:ring-2 focus:ring-brand-primary/30 focus:border-brand-primary outline-none cursor-pointer"
+                                >
+                                    <option value="">All Employees</option>
+                                    {Array.isArray(employees) && employees.map((e) => (
+                                        <option key={e.id} value={e.id}>{e.name}</option>
+                                    ))}
+                                </select>
+                            </div>
+
+                            <div className="bg-brand-bg border border-brand-border rounded-xl p-4 flex items-center justify-between gap-4">
+                                <div>
+                                    <span className="text-[10px] font-black uppercase tracking-widest text-brand-muted block">Report Summary</span>
+                                    {dailyPdfLoading ? (
+                                        <span className="text-xs font-bold text-brand-text flex items-center gap-2 mt-1">
+                                            <Loader2 className="w-3.5 h-3.5 animate-spin text-brand-primary" /> Loading records...
+                                        </span>
+                                    ) : dailyPdfFromDate > dailyPdfToDate ? (
+                                        <span className="text-xs font-bold text-rose-500 mt-1 block">From Date must be on or before To Date.</span>
+                                    ) : (
+                                        <span className="text-xs font-bold text-brand-text mt-1 block">
+                                            {dailyPdfFilteredTasks.length} {dailyPdfFilteredTasks.length === 1 ? 'entry' : 'entries'} found ({dailyPdfFromDate} to {dailyPdfToDate})
+                                        </span>
+                                    )}
+                                </div>
+                            </div>
+
+                            <div className="flex gap-3 pt-2">
+                                <button
+                                    type="button"
+                                    onClick={() => setShowDailyPdfModal(false)}
+                                    className="flex-1 bg-brand-bg text-brand-muted py-3 px-4 rounded-xl font-black uppercase tracking-widest text-[10px] border border-brand-border hover:text-brand-text transition-colors"
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={handleDownloadDailyRangePDF}
+                                    disabled={dailyPdfLoading || isGeneratingDailyPDF || !dailyPdfFromDate || !dailyPdfToDate || dailyPdfFromDate > dailyPdfToDate || dailyPdfFilteredTasks.length === 0}
+                                    className="flex-[2] bg-brand-primary text-white py-3 px-4 rounded-xl font-black uppercase tracking-widest text-[10px] flex items-center justify-center gap-2 hover:opacity-90 transition-all shadow-lg shadow-brand-primary/20 disabled:opacity-40 disabled:cursor-not-allowed"
+                                >
+                                    {isGeneratingDailyPDF ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+                                    Download PDF
+                                </button>
+                            </div>
+                        </div>
                     </div>
                 </div>
             )}
