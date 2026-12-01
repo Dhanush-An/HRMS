@@ -36,7 +36,8 @@ const EmployeeTasks = () => {
     const [showModal, setShowModal] = useState(false);
     const [isEditing, setIsEditing] = useState(false);
     const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
-    const [filterDate, setFilterDate] = useState(new Date().toISOString().split('T')[0]);
+    const [fromDate, setFromDate] = useState(() => new Date().toISOString().split('T')[0]);
+    const [toDate, setToDate] = useState(() => new Date().toISOString().split('T')[0]);
     const [showReportModal, setShowReportModal] = useState(false);
     const [reportFromDate, setReportFromDate] = useState(new Date().toISOString().split('T')[0]);
     const [reportToDate, setReportToDate] = useState(new Date().toISOString().split('T')[0]);
@@ -62,7 +63,7 @@ const EmployeeTasks = () => {
         if (currentEmployeeId) {
             fetchData();
         }
-    }, [currentEmployeeId, filterDate]);
+    }, [currentEmployeeId, fromDate, toDate]);
 
     const fetchData = async () => {
         setLoading(true);
@@ -70,12 +71,14 @@ const EmployeeTasks = () => {
             const response = await api.get(`/api/tasks?employeeId=${encodeURIComponent(currentEmployeeId)}`);
             const data = await response.json();
 
-            const filteredTasks = Array.isArray(data) ? data.filter((task: Task) =>
-                (task.employeeId === currentEmployeeId) &&
-                (task.date === filterDate)
-            ) : [];
+            const ownTasks = Array.isArray(data)
+                ? data.filter((task: Task) => task.employeeId === currentEmployeeId)
+                : [];
+            const rangeTasks = filterTasksByDateRange(ownTasks, fromDate, toDate)
+                .slice()
+                .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
 
-            setTasks(filteredTasks.reverse());
+            setTasks(rangeTasks);
         } catch (error) {
             console.error("Error fetching tasks:", error);
         } finally {
@@ -84,9 +87,9 @@ const EmployeeTasks = () => {
     };
 
     const handleOpenReportModal = async () => {
-        const baseDate = filterDate || new Date().toISOString().split('T')[0];
-        setReportFromDate(`${baseDate.slice(0, 8)}01`);
-        setReportToDate(baseDate);
+        const todayStr = new Date().toISOString().split('T')[0];
+        setReportFromDate(fromDate || `${todayStr.slice(0, 8)}01`);
+        setReportToDate(toDate || fromDate || todayStr);
         setShowReportModal(true);
         setRangeLoading(true);
         try {
@@ -222,15 +225,33 @@ const EmployeeTasks = () => {
                     <p className="text-brand-muted font-medium">Documenting today's progress for tomorrow's success.</p>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-3 w-full md:w-auto">
-                    <div className="relative flex-1 md:w-48 group">
-                        <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-brand-muted" />
-                        <input
-                            type="date"
-                            value={filterDate}
-                            onChange={(e) => setFilterDate(e.target.value)}
-                            className="w-full bg-brand-surface text-brand-text border border-brand-border rounded-xl py-2 pl-10 pr-4 focus:ring-2 focus:ring-brand-primary/50 outline-none transition-all font-bold text-xs"
-                        />
+                <div className="flex flex-wrap items-end gap-3 w-full md:w-auto">
+                    <div>
+                        <label className="block text-[9px] font-black text-brand-muted uppercase tracking-widest mb-1 pl-1">From Date</label>
+                        <div className="relative group">
+                            <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-brand-primary pointer-events-none" />
+                            <input
+                                type="date"
+                                value={fromDate}
+                                max={toDate || undefined}
+                                onChange={(e) => setFromDate(e.target.value)}
+                                className="bg-brand-surface text-brand-text border border-brand-border rounded-xl py-2 pl-9 pr-3 focus:ring-2 focus:ring-brand-primary/50 outline-none transition-all font-bold text-xs cursor-pointer"
+                            />
+                        </div>
+                    </div>
+
+                    <div>
+                        <label className="block text-[9px] font-black text-brand-muted uppercase tracking-widest mb-1 pl-1">To Date</label>
+                        <div className="relative group">
+                            <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-brand-primary pointer-events-none" />
+                            <input
+                                type="date"
+                                value={toDate}
+                                min={fromDate || undefined}
+                                onChange={(e) => setToDate(e.target.value)}
+                                className="bg-brand-surface text-brand-text border border-brand-border rounded-xl py-2 pl-9 pr-3 focus:ring-2 focus:ring-brand-primary/50 outline-none transition-all font-bold text-xs cursor-pointer"
+                            />
+                        </div>
                     </div>
 
                     <button
@@ -277,6 +298,10 @@ const EmployeeTasks = () => {
                                     <div className="flex flex-col sm:flex-row justify-between items-start gap-4">
                                         <div className="space-y-4 w-full">
                                             <div className="flex flex-wrap items-center gap-2">
+                                                <div className="flex items-center gap-1.5 px-3 py-1 bg-brand-bg rounded-lg border border-brand-border">
+                                                    <Calendar className="w-3 h-3 text-brand-primary" />
+                                                    <span className="text-[10px] font-black text-brand-text tabular-nums">{task.date}</span>
+                                                </div>
                                                 <div className="flex items-center gap-2 px-3 py-1 bg-brand-bg rounded-lg border border-brand-border">
                                                     <Briefcase className="w-3 h-3 text-brand-primary" />
                                                     <span className="text-[10px] font-black text-brand-text uppercase tracking-widest">{task.projectName || 'Internal'}</span>
