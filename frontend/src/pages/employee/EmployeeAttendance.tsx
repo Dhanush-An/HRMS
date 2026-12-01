@@ -331,7 +331,7 @@ const EmployeeAttendance = () => {
                         </div>
                     )}
 
-                    {record && !(record as any).isWeeklyOff && !(record as any).isSynthetic && !(record as any).isPermissionOnly && (
+                    {record && !(record as any).isWeeklyOff && !(record as any).isSynthetic && !(record as any).isPermissionOnly && record.status !== 'Leave' && (
                         <div className="mt-auto absolute bottom-1 md:bottom-2 left-1 md:left-2 right-1 md:right-2 space-y-0 md:space-y-1">
                             {record.shiftType && (
                                 <span className={cn(
@@ -358,7 +358,7 @@ const EmployeeAttendance = () => {
                         </div>
                     )}
 
-                    {record && (record as any).isApprovedLeave && (
+                    {record && (record.status === 'Leave' || (record as any).isApprovedLeave) && (
                         <div className="mt-auto absolute bottom-1 md:bottom-2 left-1 md:left-2 right-1 md:right-2">
                             <div className="text-center py-1 bg-amber-500/15 rounded-lg border border-amber-500/20">
                                 <span className="text-[7px] md:text-[9px] font-black uppercase tracking-tighter text-amber-600">Leave</span>
@@ -366,7 +366,15 @@ const EmployeeAttendance = () => {
                         </div>
                     )}
 
-                    {record && (record as any).isSynthetic && !(record as any).isApprovedLeave && (
+                    {record && (record as any).isPermissionOnly && (
+                        <div className="mt-auto absolute bottom-1 md:bottom-2 left-1 md:left-2 right-1 md:right-2">
+                            <div className="text-center py-1 bg-indigo-500/10 rounded-lg border border-indigo-500/20">
+                                <span className="text-[7px] md:text-[9px] font-black uppercase tracking-tighter text-indigo-500">Permission</span>
+                            </div>
+                        </div>
+                    )}
+
+                    {record && record.status === 'Absent' && !(record as any).isApprovedLeave && (
                         <div className="mt-auto absolute bottom-1 md:bottom-2 left-1 md:left-2 right-1 md:right-2">
                              <div className="text-center py-1 bg-status-rejected/10 rounded-lg border border-status-rejected/10">
                                 <span className="text-[7px] md:text-[9px] font-black uppercase tracking-tighter text-status-rejected opacity-80">Absent</span>
@@ -457,12 +465,18 @@ const EmployeeAttendance = () => {
                                 const userStr = localStorage.getItem('user');
                                 const user = userStr ? JSON.parse(userStr) : null;
                                 const matchTarget = getMatchTarget(user, employeeInfo);
+                                const daysInMonth = getDaysInMonth(currentDate);
+                                const calendarRecords = Array.from({ length: daysInMonth }, (_, i) => getDayStatus(i + 1));
+
                                 const presentCount = monthlyAttendance.filter(r => r.status === 'Present').length;
-                                const leaveCount = getApprovedLeaveDatesInMonth(leaves, yearMonth, matchTarget, monthlyAttendance).size;
+                                const leaveCount = Math.max(
+                                    getApprovedLeaveDatesInMonth(leaves, yearMonth, matchTarget, monthlyAttendance).size,
+                                    calendarRecords.filter(r => r?.status === 'Leave').length
+                                );
+                                const absentCount = calendarRecords.filter(r => r?.status === 'Absent').length;
                                 const halfDayCount = monthlyAttendance.filter(r => r.status === 'Half Day').length;
                                 const lateCount = monthlyAttendance.filter(r => r.status === 'Late').length;
                                 const permissionCount = getApprovedPermissionsInMonth(permissions, yearMonth, matchTarget).length;
-                                const daysInMonth = getDaysInMonth(currentDate);
                                 let sundays = 0;
                                 for (let i = 1; i <= daysInMonth; i++) {
                                     if (new Date(currentDate.getFullYear(), currentDate.getMonth(), i).getDay() === 0) sundays++;
@@ -487,10 +501,25 @@ const EmployeeAttendance = () => {
                                                 <div className="p-1.5 md:p-2 bg-amber-500/10 rounded-lg">
                                                     <Calendar className="w-3.5 h-3.5 md:w-4 md:h-4 text-amber-500" />
                                                 </div>
-                                                <span className="text-[10px] md:text-xs font-bold text-brand-text">Leaves</span>
+                                                <div>
+                                                    <span className="text-[10px] md:text-xs font-bold text-brand-text block">Leaves</span>
+                                                    <span className="text-[9px] font-bold text-brand-muted uppercase tracking-wider">Approved</span>
+                                                </div>
                                             </div>
                                             <span className="text-xl md:text-2xl font-black text-amber-500">
                                                 {leaveCount}
+                                            </span>
+                                        </div>
+
+                                        <div className="flex justify-between items-center p-3 md:p-4 bg-status-rejected/5 rounded-xl border border-status-rejected/15">
+                                            <div className="flex items-center gap-2 md:gap-3">
+                                                <div className="p-1.5 md:p-2 bg-status-rejected/10 rounded-lg">
+                                                    <XCircle className="w-3.5 h-3.5 md:w-4 md:h-4 text-status-rejected" />
+                                                </div>
+                                                <span className="text-[10px] md:text-xs font-bold text-brand-text">Absent</span>
+                                            </div>
+                                            <span className="text-xl md:text-2xl font-black text-status-rejected">
+                                                {absentCount}
                                             </span>
                                         </div>
 

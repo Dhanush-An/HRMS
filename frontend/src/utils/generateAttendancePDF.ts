@@ -165,28 +165,44 @@ export const generateAttendancePDF = async (
     const leavesCount = getApprovedLeaveDatesInMonth(leavesRecords, yearMonthStr, employee, monthlyAttendance).size;
     const permissionsCount = getApprovedPermissionsInMonth(permissionsRecords, yearMonthStr, employee).length;
 
+    const todayMidnight = new Date();
+    todayMidnight.setHours(0, 0, 0, 0);
+    let absentCount = 0;
+    for (let day = 1; day <= daysInMonth; day++) {
+        const dateStr = `${year}-${String(monthIndex + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+        const rec = attendanceRecords.find(r => normalizeDateStr(r.date) === dateStr);
+        const approvedLeave = findApprovedLeaveForDate(dateStr, leavesRecords, employee);
+        const dayDate = new Date(year, monthIndex, day);
+        const isWeeklyOff = dayDate.getDay() === 0;
+        if (rec) {
+            if (rec.status === 'Absent' && !approvedLeave) absentCount++;
+        } else if (!isWeeklyOff && !approvedLeave && dayDate < todayMidnight) {
+            absentCount++;
+        }
+    }
+
     const effectivePresent = presentCount + (halfDayCount * 0.5);
 
     // Stats Grid Draw
     doc.setFont('helvetica', 'bold');
-    doc.text('Present Days     :', 110, 44);
+    doc.text('Present / Absent :', 110, 44);
     doc.setFont('helvetica', 'normal');
-    doc.text(`${effectivePresent} days`, 140, 44);
+    doc.text(`${effectivePresent} Present / ${absentCount} Absent`, 144, 44);
 
     doc.setFont('helvetica', 'bold');
     doc.text('Late / Half Day  :', 110, 49);
     doc.setFont('helvetica', 'normal');
-    doc.text(`${lateCount} Late / ${halfDayCount} Half Day`, 140, 49);
+    doc.text(`${lateCount} Late / ${halfDayCount} Half Day`, 144, 49);
 
     doc.setFont('helvetica', 'bold');
     doc.text('Leaves / Off     :', 110, 54);
     doc.setFont('helvetica', 'normal');
-    doc.text(`${leavesCount} Leaves / ${sundays} Off`, 140, 54);
+    doc.text(`${leavesCount} Leaves / ${sundays} Off`, 144, 54);
 
     doc.setFont('helvetica', 'bold');
     doc.text('Permissions      :', 110, 59);
     doc.setFont('helvetica', 'normal');
-    doc.text(`${permissionsCount} Approved`, 140, 59);
+    doc.text(`${permissionsCount} Approved`, 144, 59);
 
     // Separator line
     doc.setDrawColor(200, 200, 200);
