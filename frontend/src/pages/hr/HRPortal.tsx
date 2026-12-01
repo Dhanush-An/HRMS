@@ -8,7 +8,7 @@ import {
     Mail, Phone, Edit2, Trash2, UserPlus, ClipboardList,
     Building2, Home, MapPin, Loader2, ChevronRight, Clock, CreditCard,
     Settings, User, Lock, Eye, EyeOff, Menu,
-    Camera, RefreshCw, UserCheck, Sun, Moon
+    Camera, RefreshCw, UserCheck, Sun, Moon, AlertTriangle
 } from 'lucide-react';
 import api from '../../api';
 import logo from '../../assets/forge india logo.jpg';
@@ -19,7 +19,7 @@ import EmployeeTasks from '../employee/EmployeeTasks';
 import JobsTab from '../../components/JobsTab';
 import ResignationTab from '../../components/ResignationTab';
 import Permissions from '../admin/Permissions';
-import { sortLeavesNewestFirst } from '../../utils/sortLeaves';
+import { sortLeavesNewestFirst, formatLeaveTypeLabel, isEmergencyLeave } from '../../utils/sortLeaves';
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 const BRANCH_LOCATIONS = {
@@ -770,8 +770,16 @@ const Overview = ({ employees, leaves, attendance, onRefresh }: any) => {
                     {leaves.slice(0, 5).map((l: any) => (
                         <div key={l._id || l.id} className="px-6 py-3 flex items-center justify-between">
                             <div>
-                                <p className="text-sm font-semibold text-brand-text">{l.employeeName || l.name || '—'}</p>
-                                <p className="text-xs text-brand-muted">{l.type} · {l.startDate} → {l.endDate}</p>
+                                <div className="flex items-center gap-2 flex-wrap">
+                                    <p className="text-sm font-semibold text-brand-text">{l.employeeName || l.name || '—'}</p>
+                                    {isEmergencyLeave(l) && (
+                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-rose-500/15 text-rose-600 border border-rose-500/30">
+                                            <AlertTriangle className="w-2.5 h-2.5" />
+                                            Emergency
+                                        </span>
+                                    )}
+                                </div>
+                                <p className="text-xs text-brand-muted">{formatLeaveTypeLabel(l.type)} · {l.startDate} → {l.endDate}</p>
                             </div>
                             <Badge status={l.status} />
                         </div>
@@ -1113,6 +1121,7 @@ const LeavesSection = ({ leaves, onRefresh }: any) => {
     const [showApplyModal, setShowApplyModal] = useState(false);
     const [formData, setFormData] = useState({
         type: 'Sick Leave',
+        isEmergency: false,
         startDate: '',
         endDate: '',
         reason: ''
@@ -1130,10 +1139,14 @@ const LeavesSection = ({ leaves, onRefresh }: any) => {
     const handleApplyLeave = async (e: React.FormEvent) => {
         e.preventDefault();
         try {
+            const isEmergencyEligible =
+                formData.type.toLowerCase().includes('sick') ||
+                formData.type.toLowerCase().includes('casual');
             const payload = {
                 employeeId: user.id,
                 employeeName: user.name,
                 type: formData.type,
+                isEmergency: isEmergencyEligible ? Boolean(formData.isEmergency) : false,
                 startDate: formData.startDate,
                 endDate: formData.endDate,
                 reason: formData.reason
@@ -1146,6 +1159,7 @@ const LeavesSection = ({ leaves, onRefresh }: any) => {
                 onRefresh();
                 setFormData({
                     type: 'Sick Leave',
+                    isEmergency: false,
                     startDate: '',
                     endDate: '',
                     reason: ''
@@ -1198,7 +1212,17 @@ const LeavesSection = ({ leaves, onRefresh }: any) => {
                             {visible.map((l: any) => (
                                 <tr key={l._id || l.id} className="hover:bg-brand-bg/40 transition-colors group">
                                     <td className="px-4 py-3 text-sm font-semibold text-brand-text">{l.employeeName || l.name || '—'}</td>
-                                    <td className="px-4 py-3 text-xs text-brand-muted">{l.type}</td>
+                                    <td className="px-4 py-3 text-xs text-brand-muted">
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                            <span>{formatLeaveTypeLabel(l.type)}</span>
+                                            {isEmergencyLeave(l) && (
+                                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-rose-500/15 text-rose-600 border border-rose-500/30">
+                                                    <AlertTriangle className="w-2.5 h-2.5" />
+                                                    Emergency
+                                                </span>
+                                            )}
+                                        </div>
+                                    </td>
                                     <td className="px-4 py-3 text-xs text-brand-muted">{l.startDate} → {l.endDate}</td>
                                     <td className="px-4 py-3 text-xs text-brand-muted max-w-[150px] truncate">{l.reason || '—'}</td>
                                     <td className="px-4 py-3"><Badge status={l.status} /></td>
@@ -1235,15 +1259,37 @@ const LeavesSection = ({ leaves, onRefresh }: any) => {
                                 <label className="text-xs font-bold text-brand-muted uppercase tracking-widest block mb-1.5">Type of Leave</label>
                                 <select 
                                     value={formData.type} 
-                                    onChange={e => setFormData({ ...formData, type: e.target.value })}
+                                    onChange={e => {
+                                        const nextType = e.target.value;
+                                        const supportsEmergency = nextType.toLowerCase().includes('sick') || nextType.toLowerCase().includes('casual');
+                                        setFormData({ ...formData, type: nextType, isEmergency: supportsEmergency ? formData.isEmergency : false });
+                                    }}
                                     className="w-full bg-brand-bg border border-brand-border rounded-xl p-3 text-brand-text text-sm focus:outline-none focus:ring-2 focus:ring-brand-primary/30"
                                 >
                                     <option value="Casual Leave">Casual Leave</option>
                                     <option value="Sick Leave">Sick Leave</option>
-                                    <option value="Emergency Leave">Emergency Leave</option>
                                     <option value="Vacation">Vacation</option>
                                 </select>
                             </div>
+                            {(formData.type === 'Sick Leave' || formData.type === 'Casual Leave') && (
+                                <label className="flex items-start gap-3 p-3.5 rounded-xl bg-rose-500/5 border border-rose-500/20 cursor-pointer hover:bg-rose-500/10 transition-colors">
+                                    <input
+                                        type="checkbox"
+                                        checked={formData.isEmergency}
+                                        onChange={e => setFormData({ ...formData, isEmergency: e.target.checked })}
+                                        className="mt-0.5 rounded border-rose-500/40 text-rose-600 focus:ring-0 cursor-pointer"
+                                    />
+                                    <div>
+                                        <span className="text-xs font-bold text-brand-text flex items-center gap-1.5">
+                                            <AlertTriangle className="w-3.5 h-3.5 text-rose-500" />
+                                            Mark as Emergency Request
+                                        </span>
+                                        <span className="text-[11px] text-brand-muted block mt-0.5">
+                                            Adds an Emergency classification alongside {formData.type}.
+                                        </span>
+                                    </div>
+                                </label>
+                            )}
                             <div className="grid grid-cols-2 gap-4">
                                 <div>
                                     <label className="text-xs font-bold text-brand-muted uppercase tracking-widest block mb-1.5">Start Date</label>

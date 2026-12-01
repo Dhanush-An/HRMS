@@ -1388,10 +1388,19 @@ app.post('/api/leaves', async (req, res) => {
             }
         }
 
+        const rawType = String(req.body.type || '').trim();
+        const lowerType = rawType.toLowerCase();
+        const supportsEmergency = lowerType.includes('sick') || lowerType.includes('casual');
+        const isEmergency = supportsEmergency
+            ? Boolean(req.body.isEmergency)
+            : lowerType.includes('emergency');
+
         const newLeave = new Leave({
             status: 'Pending',
             appliedOn: new Date().toISOString().split('T')[0],
-            ...req.body
+            ...req.body,
+            type: rawType || 'Sick Leave',
+            isEmergency
         });
         await newLeave.save();
         res.status(201).json(newLeave);
@@ -1570,9 +1579,61 @@ app.delete('/api/expenses/:id', async (req, res) => {
 
 // --- PERMISSION ROUTES ---
 
-app.get('/api/permissions', authorizeRoles('admin'), async (req, res) => {
+const getEmployeeIdentifiers = async (user: any): Promise<string[]> => {
+    const ids = new Set<string>();
+    if (user?.id) ids.add(String(user.id));
+    if (user?.employeeId) ids.add(String(user.employeeId));
+    if (user?.id) {
+        const emp = await Employee.findOne({
+            $or: [
+                { employeeId: user.id },
+                ...(mongoose.Types.ObjectId.isValid(user.id) ? [{ _id: user.id }] : [])
+            ]
+        }).select('employeeId _id');
+        if (emp) {
+            if (emp.employeeId) ids.add(String(emp.employeeId));
+            if (emp._id) ids.add(String(emp._id));
+        }
+    }
+    return Array.from(ids);
+};
+
+app.get('/api/permissions', async (req, res) => {
     try {
-        const permissions = await Permission.find().sort({ createdAt: -1 });
+        const user = (req as any).user;
+        const role = String(user?.role || '').toLowerCase();
+
+        if (role === 'admin') {
+            const permissions = await Permission.find().sort({ createdAt: -1 });
+            return res.json(permissions);
+        }
+
+        if ((role === 'subadmin' || role === 'hr') && user?.branchId) {
+            const branchEmps = await Employee.find({ branchId: user.branchId }).select('employeeId _id');
+            const branchEmpIds = branchEmps.flatMap((e: any) => [e.employeeId, e._id?.toString()]).filter(Boolean);
+            const permissions = await Permission.find({
+                $or: [
+                    { branchId: user.branchId },
+                    ...(branchEmpIds.length > 0 ? [{ employeeId: { $in: branchEmpIds } }] : [])
+                ]
+            }).sort({ createdAt: -1 });
+            return res.json(permissions);
+        }
+
+        // Employees see strictly their own permission records
+        const empIds = await getEmployeeIdentifiers(user);
+        const permissions = await Permission.find({ employeeId: { $in: empIds } }).sort({ createdAt: -1 });
+        return res.json(permissions);
+    } catch (error: any) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
+app.get('/api/permissions/my', async (req, res) => {
+    try {
+        const user = (req as any).user;
+        const empIds = await getEmployeeIdentifiers(user);
+        const permissions = await Permission.find({ employeeId: { $in: empIds } }).sort({ createdAt: -1 });
         res.json(permissions);
     } catch (error: any) {
         res.status(500).json({ success: false, message: error.message });
@@ -1581,7 +1642,16 @@ app.get('/api/permissions', authorizeRoles('admin'), async (req, res) => {
 
 app.get('/api/permissions/branch/:branchId', authorizeRoles('admin', 'subadmin', 'hr'), async (req, res) => {
     try {
-        const permissions = await Permission.find({ branchId: req.params.branchId }).sort({ createdAt: -1 });
+        const user = (req as any).user;
+        const targetBranchId = user.role === 'admin' ? req.params.branchId : user.branchId;
+        const branchEmps = await Employee.find({ branchId: targetBranchId }).select('employeeId _id');
+        const branchEmpIds = branchEmps.flatMap((e: any) => [e.employeeId, e._id?.toString()]).filter(Boolean);
+        const permissions = await Permission.find({
+            $or: [
+                { branchId: targetBranchId },
+                ...(branchEmpIds.length > 0 ? [{ employeeId: { $in: branchEmpIds } }] : [])
+            ]
+        }).sort({ createdAt: -1 });
         res.json(permissions);
     } catch (error: any) {
         res.status(500).json({ success: false, message: error.message });
@@ -1590,7 +1660,35 @@ app.get('/api/permissions/branch/:branchId', authorizeRoles('admin', 'subadmin',
 
 app.get('/api/permissions/employee/:employeeId', async (req, res) => {
     try {
-        const permissions = await Permission.find({ employeeId: req.params.employeeId }).sort({ createdAt: -1 });
+        const user = (req as any).user;
+        const role = String(user?.role || '').toLowerCase();
+        const requestedEmpId = decodeURIComponent(String(req.params.employeeId || ''));
+
+        if (role !== 'admin' && role !== 'subadmin' && role !== 'hr') {
+            const ownIds = await getEmployeeIdentifiers(user);
+            if (!ownIds.includes(requestedEmpId)) {
+                return res.status(403).json({ success: false, message: 'Access denied. You can only view your own permission requests.' });
+            }
+            const permissions = await Permission.find({ employeeId: { $in: ownIds } }).sort({ createdAt: -1 });
+            return res.json(permissions);
+        }
+
+        const emp = await Employee.findOne({
+            $or: [
+                { employeeId: requestedEmpId },
+                ...(mongoose.Types.ObjectId.isValid(requestedEmpId) ? [{ _id: requestedEmpId }] : [])
+            ]
+        }).select('employeeId _id branchId');
+
+        if ((role === 'subadmin' || role === 'hr') && emp && emp.branchId !== user.branchId) {
+            return res.status(403).json({ success: false, message: 'Access denied to employee from another branch.' });
+        }
+
+        const matchIds = emp
+            ? Array.from(new Set([requestedEmpId, emp.employeeId, emp._id?.toString()].filter(Boolean)))
+            : [requestedEmpId];
+
+        const permissions = await Permission.find({ employeeId: { $in: matchIds } }).sort({ createdAt: -1 });
         res.json(permissions);
     } catch (error: any) {
         res.status(500).json({ success: false, message: error.message });
@@ -1599,23 +1697,38 @@ app.get('/api/permissions/employee/:employeeId', async (req, res) => {
 
 app.post('/api/permissions', async (req, res) => {
     try {
-        const { employeeId } = req.body;
-        if (employeeId) {
-            const emp = await Employee.findOne({
+        const user = (req as any).user;
+        const role = String(user?.role || '').toLowerCase();
+        const isManagement = role === 'admin' || role === 'subadmin' || role === 'hr';
+
+        const targetEmployeeId = isManagement ? (req.body.employeeId || user.id) : user.id;
+        let resolvedEmp: any = null;
+
+        if (targetEmployeeId) {
+            resolvedEmp = await Employee.findOne({
                 $or: [
-                    { employeeId },
-                    ...(mongoose.Types.ObjectId.isValid(employeeId) ? [{ _id: employeeId }] : [])
+                    { employeeId: targetEmployeeId },
+                    ...(mongoose.Types.ObjectId.isValid(targetEmployeeId) ? [{ _id: targetEmployeeId }] : [])
                 ]
             });
-            if (emp && (emp.status === 'Inactive' || emp.status === 'Suspended')) {
+            if (resolvedEmp && (resolvedEmp.status === 'Inactive' || resolvedEmp.status === 'Suspended')) {
                 return res.status(400).json({
                     success: false,
-                    message: `Cannot submit permission request for ${emp.status.toLowerCase()} employee`
+                    message: `Cannot submit permission request for ${resolvedEmp.status.toLowerCase()} employee`
                 });
             }
         }
 
-        const newPermission = new Permission(req.body);
+        const newPermission = new Permission({
+            date: req.body.date,
+            startTime: req.body.startTime,
+            endTime: req.body.endTime,
+            reason: req.body.reason,
+            employeeId: resolvedEmp?.employeeId || targetEmployeeId,
+            employeeName: resolvedEmp?.name || (isManagement ? req.body.employeeName : user.name),
+            branchId: resolvedEmp?.branchId || (isManagement ? req.body.branchId : user.branchId) || user.branchId || 'BR001',
+            status: 'Pending'
+        });
         await newPermission.save();
         res.status(201).json(newPermission);
     } catch (error: any) {
@@ -1625,23 +1738,33 @@ app.post('/api/permissions', async (req, res) => {
 
 app.put('/api/permissions/:id/status', authorizeRoles('admin', 'subadmin', 'hr'), async (req, res) => {
     try {
-        const { status, approvedBy } = req.body;
-        if (!['Approved', 'Declined', 'Pending'].includes(status)) {
+        const { status, approvedBy, adminRemarks } = req.body;
+        if (!['Approved', 'Rejected', 'Declined', 'Pending'].includes(status)) {
             return res.status(400).json({ success: false, message: 'Invalid status' });
         }
         const permission = await Permission.findById(req.params.id);
         if (!permission) {
             return res.status(404).json({ success: false, message: 'Permission not found' });
         }
-        
+
         // Validation check for subadmin/hr: only approve for own branch
         const user = (req as any).user;
-        if (user.role !== 'admin' && permission.branchId !== user.branchId) {
-            return res.status(403).json({ success: false, message: 'Access denied to this branch\'s permissions' });
+        if (user.role !== 'admin') {
+            let permissionBranchId = permission.branchId;
+            if (!permissionBranchId) {
+                const emp = await Employee.findOne({ employeeId: permission.employeeId }).select('branchId');
+                permissionBranchId = emp?.branchId || '';
+            }
+            if (permissionBranchId && permissionBranchId !== user.branchId) {
+                return res.status(403).json({ success: false, message: 'Access denied to this branch\'s permissions' });
+            }
         }
 
         permission.status = status;
-        permission.approvedBy = approvedBy;
+        permission.approvedBy = approvedBy || user?.name || user?.role;
+        if (typeof adminRemarks === 'string') {
+            permission.adminRemarks = adminRemarks.trim();
+        }
         await permission.save();
         res.json(permission);
     } catch (error: any) {
@@ -2267,77 +2390,6 @@ app.put('/api/employees/:id/status', authorizeRoles('admin', 'subadmin', 'hr'), 
             return res.status(404).json({ success: false, message: 'Employee not found or access denied' });
         }
         res.json(updatedEmployee);
-    } catch (error: any) {
-        res.status(500).json({ success: false, message: error.message });
-    }
-});
-
-// --- PERMISSION ROUTES ---
-app.get('/api/permissions', authMiddleware, async (req, res) => {
-    try {
-        const permissions = await Permission.find().sort({ createdAt: -1 });
-        res.json(permissions);
-    } catch (error: any) {
-        res.status(500).json({ success: false, message: error.message });
-    }
-});
-
-app.get('/api/permissions/employee/:employeeId', authMiddleware, async (req, res) => {
-    try {
-        const permissions = await Permission.find({ employeeId: req.params.employeeId }).sort({ createdAt: -1 });
-        res.json(permissions);
-    } catch (error: any) {
-        res.status(500).json({ success: false, message: error.message });
-    }
-});
-
-app.get('/api/permissions/branch/:branchId', authMiddleware, async (req, res) => {
-    try {
-        const permissions = await Permission.find({ branchId: req.params.branchId }).sort({ createdAt: -1 });
-        res.json(permissions);
-    } catch (error: any) {
-        res.status(500).json({ success: false, message: error.message });
-    }
-});
-
-app.post('/api/permissions', authMiddleware, async (req, res) => {
-    try {
-        const { employeeId } = req.body;
-        if (employeeId) {
-            const emp = await Employee.findOne({
-                $or: [
-                    { employeeId },
-                    ...(mongoose.Types.ObjectId.isValid(employeeId) ? [{ _id: employeeId }] : [])
-                ]
-            });
-            if (emp && (emp.status === 'Inactive' || emp.status === 'Suspended')) {
-                return res.status(400).json({
-                    success: false,
-                    message: `Cannot submit permission request for ${emp.status.toLowerCase()} employee`
-                });
-            }
-        }
-
-        const permission = new Permission(req.body);
-        await permission.save();
-        res.status(201).json(permission);
-    } catch (error: any) {
-        res.status(400).json({ success: false, message: error.message });
-    }
-});
-
-app.put('/api/permissions/:id/status', authorizeRoles('admin', 'subadmin', 'hr'), async (req, res) => {
-    try {
-        const { status, approvedBy } = req.body;
-        const updatedPermission = await Permission.findByIdAndUpdate(
-            req.params.id,
-            { status, approvedBy },
-            { new: true }
-        );
-        if (!updatedPermission) {
-            return res.status(404).json({ message: 'Permission not found' });
-        }
-        res.json(updatedPermission);
     } catch (error: any) {
         res.status(500).json({ success: false, message: error.message });
     }

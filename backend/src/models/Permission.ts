@@ -8,8 +8,9 @@ export interface IPermission extends Document {
     startTime: string;
     endTime: string;
     reason: string;
-    status: 'Pending' | 'Approved' | 'Declined';
+    status: 'Pending' | 'Approved' | 'Rejected' | 'Declined';
     approvedBy?: string;
+    adminRemarks?: string;
     createdAt: Date;
     updatedAt: Date;
 }
@@ -22,8 +23,9 @@ const PermissionSchema: Schema = new Schema({
     startTime: { type: String, required: true },
     endTime: { type: String, required: true },
     reason: { type: String, required: true },
-    status: { type: String, enum: ['Pending', 'Approved', 'Declined'], default: 'Pending' },
-    approvedBy: { type: String }
+    status: { type: String, enum: ['Pending', 'Approved', 'Rejected', 'Declined'], default: 'Pending' },
+    approvedBy: { type: String },
+    adminRemarks: { type: String, default: '' }
 }, {
     timestamps: true,
     toJSON: { virtuals: true },

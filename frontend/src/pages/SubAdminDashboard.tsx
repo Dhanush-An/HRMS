@@ -26,7 +26,8 @@ import {
     Loader2,
     Home,
     MapPin,
-    FileCheck
+    FileCheck,
+    BarChart2
 } from 'lucide-react';
 import { cn } from '../utils/cn';
 import { Outlet, useNavigate, useLocation } from 'react-router-dom';
@@ -530,6 +531,7 @@ const SubAdminDashboard: React.FC = () => {
         { icon: Building2, label: 'HR', path: '/subadmin-dashboard/hr' },
         { icon: Users, label: 'Employees', path: '/subadmin-dashboard/employees' },
         { icon: Calendar, label: 'Attendance', path: '/subadmin-dashboard/attendance' },
+        { icon: BarChart2, label: 'Reports', path: '/subadmin-dashboard/reports' },
         { icon: DollarSign, label: 'Salary', path: '/subadmin-dashboard/payroll' },
         { icon: FileText, label: 'Leaves', path: '/subadmin-dashboard/leaves' },
         { icon: FileText, label: 'Permissions', path: '/subadmin-dashboard/permissions' },

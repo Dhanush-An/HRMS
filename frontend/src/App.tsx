@@ -133,6 +133,7 @@ function App() {
             <Route path="permissions" element={<Permissions />} />
             <Route path="expenses" element={<AdminExpenses />} />
             <Route path="performance" element={<Performance />} />
+            <Route path="reports" element={<Reports />} />
             <Route path="documents" element={<Documents defaultTab="employees" />} />
             <Route path="my-documents" element={<Documents defaultTab="my-documents" />} />
             <Route path="hr" element={<HR />} />

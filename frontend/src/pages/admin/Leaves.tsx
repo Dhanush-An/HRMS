@@ -8,11 +8,13 @@ import {
     Users,
     ChevronRight,
     Search,
-    Plus
+    Plus,
+    AlertTriangle,
+    Eye
 } from 'lucide-react';
 import { cn } from '../../utils/cn';
 import api from '../../api';
-import { sortLeavesNewestFirst } from '../../utils/sortLeaves';
+import { sortLeavesNewestFirst, formatLeaveTypeLabel, isEmergencyLeave } from '../../utils/sortLeaves';
 
 interface LeaveRequest {
     _id?: string;
@@ -21,6 +23,7 @@ interface LeaveRequest {
     name?: string;
     employeeName?: string;
     type: string;
+    isEmergency?: boolean;
     startDate: string;
     endDate: string;
     reason?: string;
@@ -47,6 +50,8 @@ const Leaves = () => {
     const [employees, setEmployees] = useState<Employee[]>([]);
     const [showApplyModal, setShowApplyModal] = useState(false);
     const [includeInactive, setIncludeInactive] = useState(false);
+    const [emergencyOnly, setEmergencyOnly] = useState(false);
+    const [selectedLeave, setSelectedLeave] = useState<LeaveRequest | null>(null);
 
     const [activeTab, setActiveTab] = useState<'dashboard' | 'requests' | 'balances'>(() => {
         const storedUser = localStorage.getItem('user');
@@ -65,6 +70,7 @@ const Leaves = () => {
     const [formData, setFormData] = useState({
         employeeId: '',
         type: 'Sick Leave',
+        isEmergency: false,
         startDate: '',
         endDate: '',
         reason: ''
@@ -115,8 +121,12 @@ const Leaves = () => {
         }
 
         try {
+            const isEmergencyEligible =
+                formData.type.toLowerCase().includes('sick') ||
+                formData.type.toLowerCase().includes('casual');
             const payload = {
                 ...formData,
+                isEmergency: isEmergencyEligible ? Boolean(formData.isEmergency) : false,
                 employeeId: targetEmployeeId,
                 employeeName: emp.name
             };
@@ -130,6 +140,7 @@ const Leaves = () => {
                 setFormData({
                     employeeId: isSuperAdmin ? '' : user.id,
                     type: 'Sick Leave',
+                    isEmergency: false,
                     startDate: '',
                     endDate: '',
                     reason: ''
@@ -146,9 +157,11 @@ const Leaves = () => {
             const response = await api.put(`/api/leaves/${id}`, { status });
 
             if (response.ok) {
+                setSelectedLeave(null);
                 fetchData();
             } else {
-                // Removed localhost notification
+                const err = await response.json().catch(() => ({}));
+                alert(err.message || "Failed to update leave status.");
             }
         } catch (error) {
             console.error("Error updating status:", error);
@@ -185,10 +198,15 @@ const Leaves = () => {
             return true;
         }) : [])
     ).filter((l: LeaveRequest) => {
+        if (emergencyOnly && !isEmergencyLeave(l)) return false;
         const empName = l.employeeName || l.name || '';
         const reqReason = l.reason || '';
-        return empName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-            reqReason.toLowerCase().includes(searchQuery.toLowerCase());
+        const typeText = formatLeaveTypeLabel(l.type);
+        const query = searchQuery.toLowerCase();
+        return empName.toLowerCase().includes(query) ||
+            reqReason.toLowerCase().includes(query) ||
+            typeText.toLowerCase().includes(query) ||
+            (isEmergencyLeave(l) && 'emergency'.includes(query));
     });
 
     const activeEmployees = (Array.isArray(employees) ? employees : []).filter(e => e.status !== 'Inactive' && e.status !== 'Suspended');
@@ -325,6 +343,17 @@ const Leaves = () => {
                                         {status}
                                     </button>
                                 ))}
+                                <button
+                                    type="button"
+                                    onClick={() => setEmergencyOnly(prev => !prev)}
+                                    className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest border flex items-center gap-1.5 transition-all active:scale-90 ${emergencyOnly
+                                        ? 'bg-rose-500 text-white border-rose-500 shadow-md shadow-rose-500/20'
+                                        : 'bg-rose-500/10 text-rose-600 border-rose-500/20 hover:bg-rose-500/20'
+                                        }`}
+                                >
+                                    <AlertTriangle className="w-3.5 h-3.5" />
+                                    Emergency Only
+                                </button>
                                 {isAdmin && (
                                     <label className="flex items-center gap-2 text-[10px] font-black uppercase text-brand-muted tracking-widest cursor-pointer ml-auto pl-2">
                                         <input
@@ -349,23 +378,34 @@ const Leaves = () => {
                                             <th className="px-4 py-5">Duration</th>
                                             <th className="px-4 py-5">Reason</th>
                                             <th className="px-4 py-5">Status</th>
-                                            {isAdmin && <th className="px-4 py-5 text-right">Actions</th>}
+                                            <th className="px-4 py-5 text-right">Actions</th>
                                         </tr>
                                     </thead>
                                     <tbody className="divide-y divide-brand-border">
-                                        {Array.isArray(filteredLeaves) && filteredLeaves.map((leave) => (
+                                        {Array.isArray(filteredLeaves) && filteredLeaves.map((leave) => {
+                                            const displayType = formatLeaveTypeLabel(leave.type);
+                                            const emergency = isEmergencyLeave(leave);
+                                            return (
                                             <tr key={leave.id} className="hover:bg-brand-bg/30 transition-colors group">
                                                 <td className="px-4 py-6 whitespace-nowrap">
                                                     <div className="text-brand-text font-black text-sm">{leave.employeeName || leave.name || 'Unknown'}</div>
                                                     <div className="text-brand-muted text-[10px] font-bold uppercase tracking-widest mt-1 italic">Applied: {leave.appliedOn}</div>
                                                 </td>
                                                 <td className="px-4 py-6 whitespace-nowrap">
-                                                    <span className={`px-4 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-widest shadow-sm border ${leave.type === 'Sick Leave' ? 'bg-rose-500/10 text-rose-600 border-rose-500/20' :
-                                                        leave.type === 'Casual Leave' ? 'bg-indigo-500/10 text-indigo-600 border-indigo-500/20' :
-                                                            'bg-amber-500/10 text-amber-600 border-amber-500/20'
-                                                        }`}>
-                                                        {leave.type}
-                                                    </span>
+                                                    <div className="flex flex-wrap items-center gap-2">
+                                                        <span className={`px-4 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-widest shadow-sm border ${displayType.toLowerCase().includes('sick') ? 'bg-rose-500/10 text-rose-600 border-rose-500/20' :
+                                                            displayType.toLowerCase().includes('casual') ? 'bg-indigo-500/10 text-indigo-600 border-indigo-500/20' :
+                                                                'bg-amber-500/10 text-amber-600 border-amber-500/20'
+                                                            }`}>
+                                                            {displayType}
+                                                        </span>
+                                                        {emergency && (
+                                                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[10px] font-black uppercase tracking-widest bg-rose-500 text-white shadow-sm shadow-rose-500/20">
+                                                                <AlertTriangle className="w-3 h-3" />
+                                                                Emergency
+                                                            </span>
+                                                        )}
+                                                    </div>
                                                 </td>
                                                 <td className="px-4 py-6 whitespace-nowrap text-brand-text font-black text-[10px]">
                                                     <div className="flex items-center gap-1">
@@ -377,7 +417,7 @@ const Leaves = () => {
                                                     "{leave.reason}"
                                                 </td>
                                                 <td className="px-4 py-6 whitespace-nowrap">
-                                                    <span className={`flex items-center gap-2 text-[9px] font-black uppercase tracking-widest px-3 py-1.5 rounded-2xl border ${leave.status === 'Approved' ? 'bg-emerald-500/10 text-emerald-600 border-emerald-500/20' :
+                                                    <span className={`inline-flex items-center gap-2 text-[9px] font-black uppercase tracking-widest px-3 py-1.5 rounded-2xl border ${leave.status === 'Approved' ? 'bg-emerald-500/10 text-emerald-600 border-emerald-500/20' :
                                                         leave.status === 'Rejected' ? 'bg-rose-500/10 text-rose-600 border-rose-500/20' :
                                                             'bg-amber-500/10 text-amber-600 border-amber-500/20'
                                                         }`}>
@@ -385,58 +425,80 @@ const Leaves = () => {
                                                             leave.status === 'Rejected' ? 'bg-rose-500' :
                                                                 'bg-amber-500'
                                                             }`}></span>
-                                                        {leave.status}
+                                                        {leave.status === 'Pending' ? 'Pending Approval' : leave.status}
                                                     </span>
                                                 </td>
                                                 <td className="px-4 py-6 whitespace-nowrap text-right">
-                                                    {isAdmin && leave.status === 'Pending' && leave.employeeId !== user?.id && (
-                                                        <div className="flex justify-end gap-2">
-                                                            <button
-                                                                onClick={() => handleStatusUpdate(leave.id, 'Approved')}
-                                                                className="flex items-center gap-2 px-3 py-2 bg-emerald-500 text-white rounded-xl text-[10px] font-black uppercase tracking-widest transition-all hover:bg-emerald-600 active:scale-95 shadow-lg shadow-emerald-500/20"
-                                                                title="Approve"
-                                                            >
-                                                                <CheckCircle className="w-4 h-4" />
-                                                                Approve
-                                                            </button>
-                                                            <button
-                                                                onClick={() => handleStatusUpdate(leave.id, 'Rejected')}
-                                                                className="flex items-center gap-2 px-3 py-2 bg-rose-500 text-white rounded-xl text-[10px] font-black uppercase tracking-widest transition-all hover:bg-rose-600 active:scale-95 shadow-lg shadow-rose-500/20"
-                                                                title="Reject"
-                                                            >
-                                                                <XCircle className="w-4 h-4" />
-                                                                Reject
-                                                            </button>
-                                                        </div>
-                                                    )}
+                                                    <div className="flex justify-end gap-2">
+                                                        <button
+                                                            onClick={() => setSelectedLeave(leave)}
+                                                            className="flex items-center gap-1.5 px-3 py-2 bg-brand-bg border border-brand-border text-brand-text rounded-xl text-[10px] font-black uppercase tracking-widest transition-all hover:border-brand-primary hover:text-brand-primary active:scale-95"
+                                                            title="View Request Details"
+                                                        >
+                                                            <Eye className="w-3.5 h-3.5" />
+                                                            Details
+                                                        </button>
+                                                        {isAdmin && leave.status === 'Pending' && leave.employeeId !== user?.id && (
+                                                            <>
+                                                                <button
+                                                                    onClick={() => handleStatusUpdate(leave.id, 'Approved')}
+                                                                    className="flex items-center gap-2 px-3 py-2 bg-emerald-500 text-white rounded-xl text-[10px] font-black uppercase tracking-widest transition-all hover:bg-emerald-600 active:scale-95 shadow-lg shadow-emerald-500/20"
+                                                                    title="Approve"
+                                                                >
+                                                                    <CheckCircle className="w-4 h-4" />
+                                                                    Approve
+                                                                </button>
+                                                                <button
+                                                                    onClick={() => handleStatusUpdate(leave.id, 'Rejected')}
+                                                                    className="flex items-center gap-2 px-3 py-2 bg-rose-500 text-white rounded-xl text-[10px] font-black uppercase tracking-widest transition-all hover:bg-rose-600 active:scale-95 shadow-lg shadow-rose-500/20"
+                                                                    title="Reject"
+                                                                >
+                                                                    <XCircle className="w-4 h-4" />
+                                                                    Reject
+                                                                </button>
+                                                            </>
+                                                        )}
+                                                    </div>
                                                 </td>
                                             </tr>
-                                        ))}
+                                            );
+                                        })}
                                     </tbody>
                                 </table>
                             </div>
 
                             {/* Content Cards - Mobile */}
                             <div className="lg:hidden space-y-4">
-                                {Array.isArray(filteredLeaves) && filteredLeaves.map((leave) => (
+                                {Array.isArray(filteredLeaves) && filteredLeaves.map((leave) => {
+                                    const displayType = formatLeaveTypeLabel(leave.type);
+                                    const emergency = isEmergencyLeave(leave);
+                                    return (
                                     <div key={leave.id} className="bg-brand-surface border border-brand-border rounded-2xl p-5 shadow-sm">
-                                        <div className="flex items-center justify-between mb-4">
-                                            <div className="flex items-center gap-3">
-                                                <div className="w-10 h-10 rounded-xl bg-brand-primary-light flex items-center justify-center text-brand-primary font-black shadow-sm">
+                                        <div className="flex items-center justify-between gap-2 mb-4">
+                                            <div className="flex items-center gap-3 min-w-0">
+                                                <div className="w-10 h-10 rounded-xl bg-brand-primary-light flex items-center justify-center text-brand-primary font-black shadow-sm shrink-0">
                                                     {(leave.employeeName || leave.name || 'U').charAt(0)}
                                                 </div>
-                                                <div>
-                                                    <div className="text-brand-text font-black text-sm">{leave.employeeName || leave.name || 'Unknown'}</div>
-                                                    <div className="text-brand-muted text-[10px] font-bold uppercase tracking-widest">{leave.type}</div>
+                                                <div className="min-w-0">
+                                                    <div className="text-brand-text font-black text-sm truncate">{leave.employeeName || leave.name || 'Unknown'}</div>
+                                                    <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                                                        <span className="text-brand-muted text-[10px] font-bold uppercase tracking-widest">{displayType}</span>
+                                                        {emergency && (
+                                                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-widest bg-rose-500 text-white">
+                                                                <AlertTriangle className="w-2.5 h-2.5" />
+                                                                Emergency
+                                                            </span>
+                                                        )}
+                                                    </div>
                                                 </div>
                                             </div>
                                             <div className={cn(
-                                                "px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest border",
+                                                "px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest border shrink-0",
                                                 leave.status === 'Approved' ? "bg-emerald-500/10 text-emerald-600 border-emerald-500/20" :
                                                     leave.status === 'Rejected' ? "bg-rose-500/10 text-rose-600 border-rose-500/20" :
                                                         "bg-amber-500/10 text-amber-600 border-amber-500/20"
                                             )}>
-                                                {leave.status}
+                                                {leave.status === 'Pending' ? 'Pending Approval' : leave.status}
                                             </div>
                                         </div>
 
@@ -453,24 +515,33 @@ const Leaves = () => {
                                             </div>
                                         </div>
 
-                                        {isAdmin && leave.status === 'Pending' && leave.employeeId !== user?.id && (
-                                            <div className="flex gap-2 mt-5">
-                                                <button
-                                                    onClick={() => handleStatusUpdate(leave.id, 'Approved')}
-                                                    className="flex-1 bg-emerald-500 text-white py-3 rounded-xl font-bold text-xs flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20 active:scale-95 transition-all"
-                                                >
-                                                    <CheckCircle className="w-4 h-4" /> Approve
-                                                </button>
-                                                <button
-                                                    onClick={() => handleStatusUpdate(leave.id, 'Rejected')}
-                                                    className="flex-1 bg-rose-500 text-white py-3 rounded-xl font-bold text-xs flex items-center justify-center gap-2 shadow-lg shadow-rose-500/20 active:scale-95 transition-all"
-                                                >
-                                                    <XCircle className="w-4 h-4" /> Reject
-                                                </button>
-                                            </div>
-                                        )}
+                                        <div className="flex gap-2 mt-5">
+                                            <button
+                                                onClick={() => setSelectedLeave(leave)}
+                                                className="flex-1 bg-brand-bg border border-brand-border text-brand-text py-3 rounded-xl font-bold text-xs flex items-center justify-center gap-2 active:scale-95 transition-all"
+                                            >
+                                                <Eye className="w-4 h-4" /> Details
+                                            </button>
+                                            {isAdmin && leave.status === 'Pending' && leave.employeeId !== user?.id && (
+                                                <>
+                                                    <button
+                                                        onClick={() => handleStatusUpdate(leave.id, 'Approved')}
+                                                        className="flex-1 bg-emerald-500 text-white py-3 rounded-xl font-bold text-xs flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20 active:scale-95 transition-all"
+                                                    >
+                                                        <CheckCircle className="w-4 h-4" /> Approve
+                                                    </button>
+                                                    <button
+                                                        onClick={() => handleStatusUpdate(leave.id, 'Rejected')}
+                                                        className="flex-1 bg-rose-500 text-white py-3 rounded-xl font-bold text-xs flex items-center justify-center gap-2 shadow-lg shadow-rose-500/20 active:scale-95 transition-all"
+                                                    >
+                                                        <XCircle className="w-4 h-4" /> Reject
+                                                    </button>
+                                                </>
+                                            )}
+                                        </div>
                                     </div>
-                                ))}
+                                    );
+                                })}
                             </div>
                         </div>
                     )}
@@ -573,17 +644,53 @@ const Leaves = () => {
                                         <select
                                             className="w-full bg-brand-bg border border-brand-border rounded-xl p-4 text-brand-text font-black text-sm focus:ring-4 focus:ring-brand-primary/10 focus:border-brand-primary outline-none transition-all shadow-inner cursor-pointer appearance-none"
                                             value={formData.type}
-                                            onChange={(e) => setFormData({ ...formData, type: e.target.value })}
+                                            onChange={(e) => {
+                                                const nextType = e.target.value;
+                                                const supportsEmergency = nextType.toLowerCase().includes('sick') || nextType.toLowerCase().includes('casual');
+                                                setFormData({
+                                                    ...formData,
+                                                    type: nextType,
+                                                    isEmergency: supportsEmergency ? formData.isEmergency : false
+                                                });
+                                            }}
                                             required
                                         >
-                                            <option value="Casual" className="bg-brand-surface text-brand-text">Casual Leave</option>
-                                            <option value="Sick" className="bg-brand-surface text-brand-text">Sick Leave</option>
-                                            <option value="Emergency" className="bg-brand-surface text-brand-text">Emergency Leave</option>
+                                            <option value="Sick Leave" className="bg-brand-surface text-brand-text">Sick Leave</option>
+                                            <option value="Casual Leave" className="bg-brand-surface text-brand-text">Casual Leave</option>
                                             <option value="Vacation" className="bg-brand-surface text-brand-text">Vacation</option>
                                         </select>
                                     </div>
                                 </div>
                             </div>
+
+                            {(formData.type === 'Sick Leave' || formData.type === 'Casual Leave') && (
+                                <div className="rounded-2xl border border-rose-500/20 bg-rose-500/5 p-4 transition-all">
+                                    <label className="flex items-start gap-3 cursor-pointer">
+                                        <input
+                                            type="checkbox"
+                                            checked={formData.isEmergency}
+                                            onChange={(e) => setFormData({ ...formData, isEmergency: e.target.checked })}
+                                            className="mt-1 h-4 w-4 rounded border-rose-500/40 text-rose-600 focus:ring-rose-500/30 cursor-pointer accent-rose-600"
+                                        />
+                                        <div className="flex-1">
+                                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                                                <span className="text-xs font-black uppercase tracking-wider text-brand-text flex items-center gap-1.5">
+                                                    <AlertTriangle className="w-4 h-4 text-rose-500" />
+                                                    Mark as Emergency
+                                                </span>
+                                                {formData.isEmergency && (
+                                                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-widest bg-rose-500 text-white">
+                                                        Emergency
+                                                    </span>
+                                                )}
+                                            </div>
+                                            <p className="text-[11px] text-brand-muted mt-1">
+                                                Adds an <strong>Emergency</strong> classification while keeping your leave type as <strong>{formData.type}</strong>.
+                                            </p>
+                                        </div>
+                                    </label>
+                                </div>
+                            )}
 
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                                 <div>
@@ -635,6 +742,118 @@ const Leaves = () => {
                                 </button>
                             </div>
                         </form>
+                    </div>
+                </div>
+            )}
+
+            {/* Leave Request Details & Approval Modal */}
+            {selectedLeave && (
+                <div
+                    className="fixed inset-0 bg-brand-bg/90 backdrop-blur-xl flex items-center justify-center z-[110] p-4 animate-in fade-in duration-200"
+                    onClick={() => setSelectedLeave(null)}
+                >
+                    <div
+                        className="bg-brand-surface border border-brand-border rounded-[2.5rem] w-full max-w-lg p-6 md:p-8 shadow-2xl relative max-h-[90vh] overflow-y-auto no-scrollbar"
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                        <div className="flex justify-between items-start gap-4 mb-6 pb-4 border-b border-brand-border">
+                            <div>
+                                <div className="flex items-center gap-2 flex-wrap">
+                                    <h2 className="text-xl font-black text-brand-text tracking-tight uppercase">Leave Request Details</h2>
+                                    {isEmergencyLeave(selectedLeave) && (
+                                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-widest bg-rose-500 text-white">
+                                            <AlertTriangle className="w-3 h-3" />
+                                            Emergency
+                                        </span>
+                                    )}
+                                </div>
+                                <p className="text-brand-muted text-[10px] font-bold uppercase tracking-widest mt-1">
+                                    Applied on {selectedLeave.appliedOn}
+                                </p>
+                            </div>
+                            <button
+                                onClick={() => setSelectedLeave(null)}
+                                className="p-2 hover:bg-brand-bg rounded-xl text-brand-muted hover:text-brand-primary transition-all"
+                                title="Close"
+                            >
+                                <XCircle className="w-5 h-5" />
+                            </button>
+                        </div>
+
+                        <div className="space-y-4">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <div className="bg-brand-bg border border-brand-border rounded-2xl p-4">
+                                    <span className="text-[10px] font-black text-brand-muted uppercase tracking-widest block mb-1">Employee</span>
+                                    <span className="text-sm font-black text-brand-text">{selectedLeave.employeeName || selectedLeave.name || 'Unknown'}</span>
+                                </div>
+                                <div className="bg-brand-bg border border-brand-border rounded-2xl p-4">
+                                    <span className="text-[10px] font-black text-brand-muted uppercase tracking-widest block mb-1">Status</span>
+                                    <span className={cn(
+                                        "inline-flex items-center gap-1.5 text-xs font-black uppercase tracking-wider",
+                                        selectedLeave.status === 'Approved' ? 'text-emerald-600' :
+                                            selectedLeave.status === 'Rejected' ? 'text-rose-600' : 'text-amber-600'
+                                    )}>
+                                        {selectedLeave.status === 'Pending' ? 'Pending Approval' : selectedLeave.status}
+                                    </span>
+                                </div>
+                                <div className="bg-brand-bg border border-brand-border rounded-2xl p-4">
+                                    <span className="text-[10px] font-black text-brand-muted uppercase tracking-widest block mb-1">Leave Type</span>
+                                    <span className="text-sm font-black text-brand-text">{formatLeaveTypeLabel(selectedLeave.type)}</span>
+                                </div>
+                                <div className="bg-brand-bg border border-brand-border rounded-2xl p-4">
+                                    <span className="text-[10px] font-black text-brand-muted uppercase tracking-widest block mb-1">Request Category</span>
+                                    {isEmergencyLeave(selectedLeave) ? (
+                                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-[10px] font-black uppercase tracking-widest bg-rose-500 text-white">
+                                            <AlertTriangle className="w-3 h-3" />
+                                            Emergency
+                                        </span>
+                                    ) : (
+                                        <span className="text-sm font-bold text-brand-text">Standard</span>
+                                    )}
+                                </div>
+                            </div>
+
+                            <div className="bg-brand-bg border border-brand-border rounded-2xl p-4">
+                                <span className="text-[10px] font-black text-brand-muted uppercase tracking-widest block mb-1">Duration</span>
+                                <span className="text-sm font-bold text-brand-text flex items-center gap-2">
+                                    <CalendarIcon className="w-4 h-4 text-brand-primary" />
+                                    {selectedLeave.startDate} to {selectedLeave.endDate}
+                                </span>
+                            </div>
+
+                            <div className="bg-brand-bg border border-brand-border rounded-2xl p-4">
+                                <span className="text-[10px] font-black text-brand-muted uppercase tracking-widest block mb-1">Reason</span>
+                                <p className="text-sm font-medium text-brand-text italic leading-relaxed">"{selectedLeave.reason || '—'}"</p>
+                            </div>
+                        </div>
+
+                        <div className="flex flex-col sm:flex-row gap-3 mt-6 pt-4 border-t border-brand-border">
+                            <button
+                                type="button"
+                                onClick={() => setSelectedLeave(null)}
+                                className="flex-1 bg-brand-bg text-brand-muted py-3 px-4 rounded-xl font-black uppercase tracking-widest text-[10px] border border-brand-border hover:text-brand-text transition-all"
+                            >
+                                Close
+                            </button>
+                            {isAdmin && selectedLeave.status === 'Pending' && selectedLeave.employeeId !== user?.id && (
+                                <>
+                                    <button
+                                        type="button"
+                                        onClick={() => handleStatusUpdate(selectedLeave.id, 'Approved')}
+                                        className="flex-1 bg-emerald-500 text-white py-3 px-4 rounded-xl font-black uppercase tracking-widest text-[10px] flex items-center justify-center gap-2 hover:bg-emerald-600 transition-all shadow-lg shadow-emerald-500/20"
+                                    >
+                                        <CheckCircle className="w-4 h-4" /> Approve
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => handleStatusUpdate(selectedLeave.id, 'Rejected')}
+                                        className="flex-1 bg-rose-500 text-white py-3 px-4 rounded-xl font-black uppercase tracking-widest text-[10px] flex items-center justify-center gap-2 hover:bg-rose-600 transition-all shadow-lg shadow-rose-500/20"
+                                    >
+                                        <XCircle className="w-4 h-4" /> Reject
+                                    </button>
+                                </>
+                            )}
+                        </div>
                     </div>
                 </div>
             )}
