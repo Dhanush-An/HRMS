@@ -1072,18 +1072,20 @@ app.get('/api/attendance', async (req, res) => {
             }
         }
 
-        if (user.role === 'employee' || user.role === 'staff') {
-            query.employeeId = user.id;
-        } else if (user.role !== 'admin' && user.branchId) {
-            const branchEmps = await Employee.find({ branchId: user.branchId }).select('employeeId');
-            const branchEmpIds = branchEmps.map((e: any) => e.employeeId);
+        const role = String(user?.role || '').toLowerCase();
+        if (role === 'admin') {
+            if (employeeId) query.employeeId = employeeId;
+        } else if ((role === 'subadmin' || role === 'hr') && user.branchId) {
+            const branchEmps = await Employee.find({ branchId: user.branchId }).select('employeeId _id');
+            const branchEmpIds = branchEmps.flatMap((e: any) => [e.employeeId, e._id?.toString()]).filter(Boolean);
             if (employeeId && branchEmpIds.includes(employeeId as string)) {
                 query.employeeId = employeeId;
             } else {
                 query.employeeId = { $in: branchEmpIds };
             }
         } else {
-            if (employeeId) query.employeeId = employeeId;
+            const empIds = await getEmployeeIdentifiers(user);
+            query.employeeId = { $in: empIds };
         }
         const attendance = await Attendance.find(query).sort({ createdAt: -1 }).limit(Number(limit) || 0);
         res.json(attendance);
@@ -1355,18 +1357,20 @@ app.get('/api/leaves', async (req, res) => {
         const { employeeId } = req.query;
         const query: any = {};
         
-        if (user.role === 'employee' || user.role === 'staff') {
-            query.employeeId = user.id;
-        } else if (user.role !== 'admin' && user.branchId) {
-            const branchEmps = await Employee.find({ branchId: user.branchId }).select('employeeId');
-            const branchEmpIds = branchEmps.map((e: any) => e.employeeId);
+        const role = String(user?.role || '').toLowerCase();
+        if (role === 'admin') {
+            if (employeeId) query.employeeId = employeeId;
+        } else if ((role === 'subadmin' || role === 'hr') && user.branchId) {
+            const branchEmps = await Employee.find({ branchId: user.branchId }).select('employeeId _id');
+            const branchEmpIds = branchEmps.flatMap((e: any) => [e.employeeId, e._id?.toString()]).filter(Boolean);
             if (employeeId && branchEmpIds.includes(employeeId as string)) {
                 query.employeeId = employeeId;
             } else {
                 query.employeeId = { $in: branchEmpIds };
             }
         } else {
-            if (employeeId) query.employeeId = employeeId;
+            const empIds = await getEmployeeIdentifiers(user);
+            query.employeeId = { $in: empIds };
         }
         const leaves = await Leave.find(query).sort({ createdAt: -1, _id: -1 });
         res.json(leaves);

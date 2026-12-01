@@ -23,6 +23,7 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
 import {
+    buildKnownEmployeeIdSet,
     findApprovedLeaveForDate,
     findApprovedPermissionsForDate,
     getApprovedLeaveDatesInMonth,
@@ -189,6 +190,7 @@ const Attendance = () => {
 
     // Active employees for active attendance operations & list
     const activeEmployees = employees.filter(emp => emp.status !== 'Inactive' && emp.status !== 'Suspended');
+    const knownEmployeeIds = buildKnownEmployeeIdSet(employees);
 
     const getDatesOfMonth = (monthStr: string) => {
         const [yearStr, monthStrPart] = monthStr.split('-');
@@ -224,11 +226,11 @@ const Attendance = () => {
         employeesList.forEach(emp => {
             pastAndTodayDates.forEach(dateStr => {
                 const record = attendanceList.find(r =>
-                    matchesEmployeeRecord(r, emp) &&
+                    matchesEmployeeRecord(r, emp, knownEmployeeIds) &&
                     normalizeDateStr(r.date) === dateStr
                 );
-                const approvedLeave = findApprovedLeaveForDate(dateStr, leavesList, emp);
-                const dayPermissions = findApprovedPermissionsForDate(dateStr, permissionsList, emp);
+                const approvedLeave = findApprovedLeaveForDate(dateStr, leavesList, emp, knownEmployeeIds);
+                const dayPermissions = findApprovedPermissionsForDate(dateStr, permissionsList, emp, knownEmployeeIds);
                 const isSunday = isSundayDate(dateStr);
                 
                 let finalRecord: any = record;
@@ -277,11 +279,11 @@ const Attendance = () => {
     const getAttendanceStatus = (empId: string) => {
         const emp = findEmployee(empId) || { id: empId, employeeId: empId };
         const record = attendance.find(r =>
-            matchesEmployeeRecord(r, emp) &&
+            matchesEmployeeRecord(r, emp, knownEmployeeIds) &&
             normalizeDateStr(r.date) === selectedDate
         );
-        const approvedLeave = findApprovedLeaveForDate(selectedDate, leaves, emp);
-        const dayPermissions = findApprovedPermissionsForDate(selectedDate, permissions, emp);
+        const approvedLeave = findApprovedLeaveForDate(selectedDate, leaves, emp, knownEmployeeIds);
+        const dayPermissions = findApprovedPermissionsForDate(selectedDate, permissions, emp, knownEmployeeIds);
 
         if (!record || (record.status === 'Absent' && approvedLeave)) {
             if (isSundayDate(selectedDate)) {
@@ -502,11 +504,11 @@ const Attendance = () => {
         });
 
         const leavesCount = activeEmployees.reduce(
-            (sum, emp) => sum + getApprovedLeaveDatesInMonth(leaves, reportMonth, emp, attendance).size,
+            (sum, emp) => sum + getApprovedLeaveDatesInMonth(leaves, reportMonth, emp, attendance, knownEmployeeIds).size,
             0
         );
         const permissionsCount = activeEmployees.reduce(
-            (sum, emp) => sum + getApprovedPermissionsInMonth(permissions, reportMonth, emp).length,
+            (sum, emp) => sum + getApprovedPermissionsInMonth(permissions, reportMonth, emp, knownEmployeeIds).length,
             0
         );
         
@@ -521,7 +523,7 @@ const Attendance = () => {
         : [];
     const dailyPermissionsCount = viewPeriod === 'daily'
         ? activeEmployees.reduce(
-            (sum, emp) => sum + findApprovedPermissionsForDate(selectedDate, permissions, emp).length,
+            (sum, emp) => sum + findApprovedPermissionsForDate(selectedDate, permissions, emp, knownEmployeeIds).length,
             0
         )
         : 0;

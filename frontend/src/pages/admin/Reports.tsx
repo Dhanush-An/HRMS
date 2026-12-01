@@ -604,9 +604,9 @@ const Reports = () => {
                             <button
                                 type="button"
                                 onClick={handleOpenDailyPdfModal}
-                                className="bg-brand-surface text-brand-text px-5 py-2.5 rounded-xl font-black flex items-center gap-2 transition-all hover:border-brand-primary hover:text-brand-primary border border-brand-border shadow-sm text-xs uppercase tracking-widest active:scale-95"
+                                className="bg-emerald-600 text-white px-5 py-2.5 rounded-xl font-black flex items-center gap-2 transition-all hover:bg-emerald-700 shadow-lg shadow-emerald-600/20 text-xs uppercase tracking-widest active:scale-95"
                             >
-                                <Calendar className="w-4 h-4 text-brand-primary" />
+                                <Calendar className="w-4 h-4" />
                                 Download Report
                             </button>
                             <button

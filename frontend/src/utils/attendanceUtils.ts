@@ -6,9 +6,13 @@
 export const normalizeDateStr = (value?: string): string => {
     if (!value) return '';
     const trimmed = String(value).trim();
-    const match = trimmed.match(/^(\d{4})[-/](\d{2})[-/](\d{2})/);
-    if (match) {
-        return `${match[1]}-${match[2]}-${match[3]}`;
+    const ymdMatch = trimmed.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+    if (ymdMatch) {
+        return `${ymdMatch[1]}-${ymdMatch[2].padStart(2, '0')}-${ymdMatch[3].padStart(2, '0')}`;
+    }
+    const dmyMatch = trimmed.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+    if (dmyMatch) {
+        return `${dmyMatch[3]}-${dmyMatch[2].padStart(2, '0')}-${dmyMatch[1].padStart(2, '0')}`;
     }
     return trimmed.slice(0, 10);
 };
@@ -50,7 +54,20 @@ export const getEmployeeIdentifiers = (emp: any): string[] => {
     return Array.from(unique);
 };
 
-export const matchesEmployeeRecord = (record: any, emp: any): boolean => {
+export const buildKnownEmployeeIdSet = (employees: any[]): Set<string> => {
+    const known = new Set<string>();
+    if (!Array.isArray(employees)) return known;
+    employees.forEach((emp) => {
+        getEmployeeIdentifiers(emp).forEach((id) => known.add(id.toLowerCase()));
+    });
+    return known;
+};
+
+export const matchesEmployeeRecord = (
+    record: any,
+    emp: any,
+    knownIds?: Set<string>
+): boolean => {
     if (!record || !emp) return false;
     const keys = getEmployeeIdentifiers(emp).map((k) => k.toLowerCase());
     const recId = record.employeeId !== undefined && record.employeeId !== null
@@ -61,17 +78,22 @@ export const matchesEmployeeRecord = (record: any, emp: any): boolean => {
         return true;
     }
 
-    if (!recId && record.employeeName && emp.name) {
+    const canMatchByName = !recId || !knownIds || !knownIds.has(recId);
+    if (canMatchByName && record.employeeName && emp.name) {
         return String(record.employeeName).trim().toLowerCase() === String(emp.name).trim().toLowerCase();
     }
 
     return false;
 };
 
+const isApprovedStatus = (status?: string): boolean =>
+    String(status || '').trim().toLowerCase() === 'approved';
+
 export const findApprovedLeaveForDate = (
     dateStr: string,
     leaves: any[],
-    emp?: any
+    emp?: any,
+    knownIds?: Set<string>
 ): any | null => {
     if (!dateStr || !Array.isArray(leaves)) return null;
     const target = normalizeDateStr(dateStr);
@@ -79,8 +101,8 @@ export const findApprovedLeaveForDate = (
 
     return (
         leaves.find((l) => {
-            if (!l || l.status !== 'Approved') return false;
-            if (emp && !matchesEmployeeRecord(l, emp)) return false;
+            if (!l || !isApprovedStatus(l.status)) return false;
+            if (emp && !matchesEmployeeRecord(l, emp, knownIds)) return false;
             const start = normalizeDateStr(l.startDate);
             const end = normalizeDateStr(l.endDate || l.startDate);
             return Boolean(start && end && target >= start && target <= end);
@@ -91,15 +113,16 @@ export const findApprovedLeaveForDate = (
 export const findApprovedPermissionsForDate = (
     dateStr: string,
     permissions: any[],
-    emp?: any
+    emp?: any,
+    knownIds?: Set<string>
 ): any[] => {
     if (!dateStr || !Array.isArray(permissions)) return [];
     const target = normalizeDateStr(dateStr);
     if (!target) return [];
 
     return permissions.filter((p) => {
-        if (!p || p.status !== 'Approved') return false;
-        if (emp && !matchesEmployeeRecord(p, emp)) return false;
+        if (!p || !isApprovedStatus(p.status)) return false;
+        if (emp && !matchesEmployeeRecord(p, emp, knownIds)) return false;
         return normalizeDateStr(p.date) === target;
     });
 };
@@ -108,7 +131,8 @@ export const getApprovedLeaveDatesInMonth = (
     leaves: any[],
     monthStr: string,
     emp?: any,
-    attendanceRecords: any[] = []
+    attendanceRecords: any[] = [],
+    knownIds?: Set<string>
 ): Set<string> => {
     const leaveDates = new Set<string>();
     const match = monthStr.match(/^(\d{4})-(\d{2})$/);
@@ -125,7 +149,7 @@ export const getApprovedLeaveDatesInMonth = (
     if (Array.isArray(attendanceRecords)) {
         attendanceRecords.forEach((r) => {
             if (!r) return;
-            if (emp && !matchesEmployeeRecord(r, emp)) return;
+            if (emp && !matchesEmployeeRecord(r, emp, knownIds)) return;
             const d = normalizeDateStr(r.date);
             if (!d.startsWith(monthStr)) return;
             if (r.status === 'Leave') {
@@ -138,8 +162,8 @@ export const getApprovedLeaveDatesInMonth = (
 
     if (Array.isArray(leaves)) {
         leaves.forEach((l) => {
-            if (!l || l.status !== 'Approved') return;
-            if (emp && !matchesEmployeeRecord(l, emp)) return;
+            if (!l || !isApprovedStatus(l.status)) return;
+            if (emp && !matchesEmployeeRecord(l, emp, knownIds)) return;
             const start = normalizeDateStr(l.startDate);
             const end = normalizeDateStr(l.endDate || l.startDate);
             if (!start || !end) return;
@@ -148,11 +172,12 @@ export const getApprovedLeaveDatesInMonth = (
             const clampedEnd = end < monthEnd ? end : monthEnd;
             if (clampedStart > clampedEnd) return;
 
+            const isSingleDay = start === end;
             const startDay = parseInt(clampedStart.slice(8, 10), 10);
             const endDay = parseInt(clampedEnd.slice(8, 10), 10);
             for (let day = startDay; day <= endDay; day++) {
                 const dateObj = new Date(year, monthIndex, day);
-                if (dateObj.getDay() === 0) continue; // Weekly Off (Sunday)
+                if (!isSingleDay && dateObj.getDay() === 0) continue; // Skip Weekly Off (Sunday) on multi-day spans
                 const dateStr = formatDateOnly(year, monthIndex, day);
                 if (!workedDates.has(dateStr)) {
                     leaveDates.add(dateStr);
@@ -167,12 +192,13 @@ export const getApprovedLeaveDatesInMonth = (
 export const getApprovedPermissionsInMonth = (
     permissions: any[],
     monthStr: string,
-    emp?: any
+    emp?: any,
+    knownIds?: Set<string>
 ): any[] => {
     if (!Array.isArray(permissions) || !monthStr) return [];
     return permissions.filter((p) => {
-        if (!p || p.status !== 'Approved') return false;
-        if (emp && !matchesEmployeeRecord(p, emp)) return false;
+        if (!p || !isApprovedStatus(p.status)) return false;
+        if (emp && !matchesEmployeeRecord(p, emp, knownIds)) return false;
         return normalizeDateStr(p.date).startsWith(monthStr);
     });
 };

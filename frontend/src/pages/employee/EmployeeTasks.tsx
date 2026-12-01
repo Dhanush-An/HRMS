@@ -236,9 +236,9 @@ const EmployeeTasks = () => {
                     <button
                         type="button"
                         onClick={handleOpenReportModal}
-                        className="bg-brand-surface text-brand-text border border-brand-border px-5 py-2.5 rounded-xl font-black flex items-center gap-2 transition-all hover:border-brand-primary hover:text-brand-primary active:scale-95 shadow-sm text-xs uppercase tracking-widest"
+                        className="bg-emerald-600 text-white px-5 py-2.5 rounded-xl font-black flex items-center gap-2 transition-all hover:bg-emerald-700 active:scale-95 shadow-lg shadow-emerald-600/20 text-xs uppercase tracking-widest"
                     >
-                        <Download className="w-4 h-4 text-brand-primary" />
+                        <Download className="w-4 h-4" />
                         Download Report
                     </button>
 
